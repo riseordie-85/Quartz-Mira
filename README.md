@@ -17,7 +17,7 @@ GitHub Actions builds the image `ghcr.io/riseordie-85/quartzmira:latest` on ever
 
 ```bash
 sudo mkdir -p /opt/stacks/quartz-mira/data && cd /opt/stacks/quartz-mira
-sudo curl -fsSL -o compose.yaml https://raw.githubusercontent.com/riseordie-85/QuartzMira/main/compose.yaml
+sudo curl -fsSL -o compose.yaml https://raw.githubusercontent.com/riseordie-85/Quartz-Mira/main/compose.yaml
 echo "MIRA_PORT=8100" | sudo tee .env
 sudo chown 1000:1000 data
 sudo docker compose up -d
