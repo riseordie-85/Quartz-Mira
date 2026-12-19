@@ -403,7 +403,7 @@ def build_items(pid, start, end, chk, s, only_missing=False):
         existing = {(r["kind"], r["ref_id"]) for r in rows(
             "SELECT kind, ref_id FROM period_items WHERE period_id = ?", (pid,))}
     new = []
-    for b in rows("SELECT * FROM bill_templates WHERE active = 1 AND check_no = ? ORDER BY sort, id", (chk,)):
+    for b in rows("SELECT * FROM bill_templates WHERE active = 1 AND check_no IN (?, 0) ORDER BY sort, id", (chk,)):
         new.append(("bill", b["id"], b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"]))
     for c in active_cards():
         if c["check_no"] == chk and c["balance"] > 0.005 and c["min_payment"] > 0:
@@ -592,7 +592,7 @@ def api_state():
     return jsonify(
         settings=s,
         categories=rows("SELECT * FROM categories ORDER BY archived, sort, id"),
-        bills=rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id"),
+        bills=rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id"),  # check_no 0 = every check
         cards=rows("SELECT * FROM cards ORDER BY active DESC, sort, id"),
         goals=rows("SELECT * FROM goals ORDER BY active DESC, sort, id"),
         deposit=deposit_plan(s),
@@ -610,7 +610,7 @@ def deposit_plan(s):
     out = {}
     for chk in (1, 2):
         bills = sum(b["amount"] for b in rows(
-            "SELECT amount FROM bill_templates WHERE active = 1 AND check_no = ?", (chk,)))
+            "SELECT amount FROM bill_templates WHERE active = 1 AND check_no IN (?, 0)", (chk,)))
         mins = sum(min(c["min_payment"], c["balance"]) for c in cards
                    if c["check_no"] == chk and c["balance"] > 0.005)
         out[chk] = {"bills": money(bills), "card_mins": money(mins), "extra": money(extra),

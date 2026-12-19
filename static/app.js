@@ -727,9 +727,9 @@ function viewSettings() {
     <div class="stack">
       <div class="card"><h3>Bills <button class="link" onclick="App.billSheet()">+ Add bill</button></h3>
         <div class="sub" style="margin:-4px 0 8px">Pick which paycheck covers each bill. New pay periods pick these up automatically.</div>
-        ${[1, 2].map((n) => `<div class="day-head"><span>${esc(checkLabel(n))}</span><span class="money">${fmt(billsBy(n).filter((b) => b.active).reduce((a, b) => a + b.amount, 0))}</span></div>
+        ${[0, 1, 2].filter((n) => n !== 0 || billsBy(0).length).map((n) => `<div class="day-head"><span>${n === 0 ? 'Every check' : esc(checkLabel(n))}</span><span class="money">${fmt(billsBy(n).filter((b) => b.active).reduce((a, b) => a + b.amount, 0))}</span></div>
           ${billsBy(n).length ? billsBy(n).map((b) => `<div class="row tap" onclick="App.billSheet(${b.id})" style="${b.active ? '' : 'opacity:.5'}">
-            <div class="grow"><div class="title">${esc(b.name)}</div><div class="desc">${b.due_day ? `Due the ${ordinal(b.due_day)}` : 'No due day'}${b.pay_with !== 'bank' ? ` · <span class="badge card">on ${esc(methodLabel(b.pay_with))}</span>` : ''}${b.active ? '' : ' · paused'}</div></div>
+            <div class="grow"><div class="title">${esc(b.name)}</div><div class="desc">${b.check_no === 0 ? 'Paid from both checks' : b.due_day ? `Due the ${ordinal(b.due_day)}` : 'No due day'}${b.pay_with !== 'bank' ? ` · <span class="badge card">on ${esc(methodLabel(b.pay_with))}</span>` : ''}${b.active ? '' : ' · paused'}</div></div>
             <div class="amt money">${fmt(b.amount)}</div></div>`).join('') : `<div class="empty" style="padding:12px">No bills on this check.</div>`}`).join('')}
       </div>
 
@@ -885,9 +885,10 @@ function billSheet(id, preset = {}) {
       <label class="field"><span>Due day of month</span><input class="input" id="bDue" type="number" min="1" max="31" value="${b.due_day ?? ''}" placeholder="1–31"></label>
     </div>
     <div class="field"><span>Paid from which check?</span><div class="seg full" id="bChk">
+      <button data-n="0" class="${b.check_no === 0 ? 'on' : ''}" onclick="App.segPick('bChk', this)">Every check</button>
       <button data-n="1" class="${b.check_no === 1 ? 'on' : ''}" onclick="App.segPick('bChk', this)">${esc(checkLabel(1))}</button>
       <button data-n="2" class="${b.check_no === 2 ? 'on' : ''}" onclick="App.segPick('bChk', this)">${esc(checkLabel(2))}</button></div>
-      <small>Bills due early in the month are usually paid from the check before.</small></div>
+      <small>Pick <b>Every check</b> for things you pay each payday (the amount is per check). For monthly bills, ones due early in the month are usually paid from the check before.</small></div>
     <label class="field"><span>Pay it from</span><select class="input" id="bPay">${payWithOptions(b.pay_with)}</select></label>
     <label class="field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="bAct" ${b.active ? 'checked' : ''} style="width:20px;height:20px;accent-color:#8b7cf6"> <span style="font-size:14px;color:var(--text)">Active</span></label>
     <div class="btn-row">${id ? `<button class="btn danger" onclick="App.delThing('bills', ${id})">Delete</button>` : ''}<button class="btn primary" style="flex:1" onclick="App.saveBill(${id || 0})">Save bill</button></div>`);
@@ -895,7 +896,7 @@ function billSheet(id, preset = {}) {
 function segPick(gid, btn) { document.querySelectorAll(`#${gid} button`).forEach((b) => b.classList.toggle('on', b === btn)); }
 const segVal = (gid, attr = 'n') => $(`#${gid} button.on`)?.dataset[attr];
 async function saveBill(id) {
-  const body = { name: val('bName').trim(), amount: num(val('bAmt')), due_day: val('bDue'), check_no: Number(segVal('bChk') || 1), pay_with: val('bPay'), active: $('#bAct').checked ? 1 : 0 };
+  const body = { name: val('bName').trim(), amount: num(val('bAmt')), due_day: val('bDue'), check_no: Number(segVal('bChk') ?? 1), pay_with: val('bPay'), active: $('#bAct').checked ? 1 : 0 };
   if (!body.name) return toast('Give it a name');
   await guard(() => (id ? api('PUT', `/api/bills/${id}`, body) : api('POST', '/api/bills', body)));
   closeSheet(); await refresh();
