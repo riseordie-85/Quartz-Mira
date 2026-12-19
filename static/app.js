@@ -679,7 +679,7 @@ function billWindow(b) {
 function viewSettings() {
   const st = S.state, s = st.settings, d = st.deposit;
   const dayOpts = (v) => [...Array(28)].map((_, i) => i + 1).map((n) => `<option value="${n}" ${String(v) === String(n) ? 'selected' : ''}>${ordinal(n)}</option>`).join('') + `<option value="last" ${v === 'last' ? 'selected' : ''}>Last day</option>`;
-  const billsBy = (n) => st.bills.filter((b) => b.check_no === n);
+  const billsBy = (n) => st.bills.filter((b) => (b.effective_check ?? b.check_no) === n);
   const groupTotal = (n) => billsBy(n).filter((b) => b.active && !b.schedule?.ended).reduce((a, b) => a + b.amount, 0);
   const cats = st.categories.filter((c) => !c.archived);
   return `<div class="grid grid-2e">
@@ -740,7 +740,7 @@ function viewSettings() {
         <div class="sub" style="margin:-4px 0 8px">Pick which paycheck covers each bill. New pay periods pick these up automatically.</div>
         ${[0, 1, 2].filter((n) => n !== 0 || billsBy(0).length).map((n) => `<div class="day-head"><span>${n === 0 ? 'Every check' : esc(checkLabel(n))}</span><span class="money">${fmt(groupTotal(n))}</span></div>
           ${billsBy(n).length ? billsBy(n).map((b) => `<div class="row tap" onclick="App.billSheet(${b.id})" style="${b.active && !b.schedule?.ended ? '' : 'opacity:.5'}">
-            <div class="grow"><div class="title">${esc(b.name)}</div><div class="desc">${b.check_no === 0 ? 'Paid from both checks' : b.due_day ? `Due the ${ordinal(b.due_day)}` : 'No due day'}${b.pay_with !== 'bank' ? ` · <span class="badge card">on ${esc(methodLabel(b.pay_with))}</span>` : ''}${b.active ? '' : ' · paused'}</div>${billWindow(b)}</div>
+            <div class="grow"><div class="title">${esc(b.name)}${b.check_no === -1 ? ' <span class="badge">Auto</span>' : ''}</div><div class="desc">${b.check_no === 0 ? 'Paid from both checks' : b.due_day ? `Due the ${ordinal(b.due_day)}` : 'No due day'}${b.pay_with !== 'bank' ? ` · <span class="badge card">on ${esc(methodLabel(b.pay_with))}</span>` : ''}${b.active ? '' : ' · paused'}</div>${billWindow(b)}</div>
             <div class="amt money">${fmt(b.amount)}</div></div>`).join('') : `<div class="empty" style="padding:12px">No bills on this check.</div>`}`).join('')}
       </div>
 
@@ -888,18 +888,19 @@ async function shiftPeriod(d) { S.viewPeriod = await guard(() => GET(`/api/perio
 
 // bills
 function billSheet(id, preset = {}) {
-  const b = id ? S.state.bills.find((x) => x.id === id) : { name: '', amount: '', check_no: 1, due_day: '', pay_with: 'bank', active: 1, ...preset };
+  const b = id ? S.state.bills.find((x) => x.id === id) : { name: '', amount: '', check_no: -1, due_day: '', pay_with: 'bank', active: 1, ...preset };
   openSheet(id ? 'Edit bill' : 'New bill', `
     <label class="field"><span>Name</span><input class="input" id="bName" value="${esc(b.name)}" placeholder="Rent" autofocus></label>
     <div class="field-row">
       <label class="field"><span>Amount</span><div class="prefix"><input class="input" id="bAmt" inputmode="decimal" value="${b.amount}"></div></label>
-      <label class="field"><span>Due day of month</span><input class="input" id="bDue" type="number" min="1" max="31" value="${b.due_day ?? ''}" placeholder="1–31"></label>
+      <label class="field"><span>Due day of month</span><input class="input" id="bDue" type="number" min="1" max="31" value="${b.due_day ?? ''}" placeholder="1–31" oninput="App.billHint()"></label>
     </div>
-    <div class="field"><span>Paid from which check?</span><div class="seg full" id="bChk">
-      <button data-n="0" class="${b.check_no === 0 ? 'on' : ''}" onclick="App.segPick('bChk', this)">Every check</button>
-      <button data-n="1" class="${b.check_no === 1 ? 'on' : ''}" onclick="App.segPick('bChk', this)">${esc(checkLabel(1))}</button>
-      <button data-n="2" class="${b.check_no === 2 ? 'on' : ''}" onclick="App.segPick('bChk', this)">${esc(checkLabel(2))}</button></div>
-      <small>Pick <b>Every check</b> for things you pay each payday (the amount is per check). For monthly bills, ones due early in the month are usually paid from the check before.</small></div>
+    <label class="field"><span>Paid from which check?</span><select class="input" id="bChk" onchange="App.billHint()">
+      <option value="-1" ${b.check_no === -1 ? 'selected' : ''}>Automatic (by due date)</option>
+      <option value="0" ${b.check_no === 0 ? 'selected' : ''}>Every check</option>
+      <option value="1" ${b.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
+      <option value="2" ${b.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select>
+      <small id="bHint"></small></label>
     <label class="field"><span>Pay it from</span><select class="input" id="bPay">${payWithOptions(b.pay_with)}</select></label>
     <div class="field-row">
       <label class="field"><span>Starts (optional)</span><input class="input" type="date" id="bStart" value="${b.start_date || ''}"></label>
@@ -908,12 +909,30 @@ function billSheet(id, preset = {}) {
     <div class="sub" style="margin:-6px 0 14px">For temporary bills. It only shows up on paychecks from the start date through the end date. Leave both blank for a bill that just keeps going. Saving updates upcoming paychecks; for the check you're on now, use <b>Pull in new bills</b> on the Paycheck tab.</div>
     <label class="field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="bAct" ${b.active ? 'checked' : ''} style="width:20px;height:20px;accent-color:#8b7cf6"> <span style="font-size:14px;color:var(--text)">Active</span></label>
     <div class="btn-row">${id ? `<button class="btn danger" onclick="App.delThing('bills', ${id})">Delete</button>` : ''}<button class="btn primary" style="flex:1" onclick="App.saveBill(${id || 0})">Save bill</button></div>`);
+  billHint();
+}
+function autoCheck(due) {
+  const s = S.state.settings;
+  const days = [s.pay_day_1, s.pay_day_2].map((v) => (v === 'last' ? 30 : Number(v))).sort((a, b) => a - b);
+  const t = Number(due) - 3;
+  return t >= days[1] ? 2 : t >= days[0] ? 1 : 2;
+}
+function billHint() {
+  const h = $('#bHint'); if (!h) return;
+  const mode = Number(val('bChk')); const due = Number(val('bDue'));
+  if (mode === -1) {
+    h.innerHTML = due >= 1 && due <= 31
+      ? `Due the ${ordinal(due)} → paid from your <b style="color:var(--accent-2)">${esc(checkLabel(autoCheck(due)))}</b>, the last payday at least 3 days before it's due.`
+      : 'Enter a due day and Mira picks the last payday at least 3 days before it.';
+  } else if (mode === 0) h.innerHTML = 'Comes out of both paychecks. The amount is per check.';
+  else h.innerHTML = 'Always paid from this check.';
 }
 function segPick(gid, btn) { document.querySelectorAll(`#${gid} button`).forEach((b) => b.classList.toggle('on', b === btn)); }
 const segVal = (gid, attr = 'n') => $(`#${gid} button.on`)?.dataset[attr];
 async function saveBill(id) {
-  const body = { name: val('bName').trim(), amount: num(val('bAmt')), due_day: val('bDue'), check_no: Number(segVal('bChk') ?? 1), pay_with: val('bPay'), active: $('#bAct').checked ? 1 : 0, start_date: val('bStart'), end_date: val('bEnd') };
+  const body = { name: val('bName').trim(), amount: num(val('bAmt')), due_day: val('bDue'), check_no: Number(val('bChk')), pay_with: val('bPay'), active: $('#bAct').checked ? 1 : 0, start_date: val('bStart'), end_date: val('bEnd') };
   if (!body.name) return toast('Give it a name');
+  if (body.check_no === -1 && !body.due_day) return toast('Automatic needs a due day — add one or pick a check');
   if (body.start_date && body.end_date && body.end_date < body.start_date) return toast('The end date is before the start date');
   await guard(() => (id ? api('PUT', `/api/bills/${id}`, body) : api('POST', '/api/bills', body)));
   closeSheet(); await refresh();
@@ -1066,7 +1085,7 @@ window.App = {
   quickAdd, qCat, qKind, saveTxn, editTxn, deleteTxn,
   billSheet, saveBill, segPick, delThing, cardSheet, saveCard, cardEvent, previewExtra, setStrategy, savePlan,
   goalSheet, saveGoal, goalMoney, saveGoalMoney, catSheet, saveCat,
-  savePaySettings, clearRaise, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
+  savePaySettings, clearRaise, billHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
   setSpendTab: (t) => { S.spendTab = t; render(); },
   setSpendRange: (r) => { S.spendRange = r; render(); },
   setCat: (c) => { S.catFilter = c; render(); },

@@ -182,6 +182,7 @@ def get_settings():
 
 
 def set_setting(key, value):
+    g.pop("settings_cache", None)
     db().execute(
         "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (key, json.dumps(value)),
@@ -402,12 +403,39 @@ def _due_date(start, end, due_day):
     return None
 
 
+AUTO_LEAD_DAYS = 3   # automatic: pay from the last payday at least this many days before the due date
+
+
+def auto_check(due_day, s):
+    """Which check (1 = earlier payday, 2 = later payday) should pay a bill due on `due_day`."""
+    days = sorted([(30 if v == "last" else int(v)) for v in (s["pay_day_1"], s["pay_day_2"])])
+    target = int(due_day) - AUTO_LEAD_DAYS
+    if target >= days[1]:
+        return 2
+    if target >= days[0]:
+        return 1
+    return 2   # due early in the month -> the later check of the month before
+
+
+def effective_check(b, s=None):
+    """check_no as stored: -1 automatic (by due day), 0 every check, 1/2 a specific check."""
+    if b["check_no"] != -1:
+        return b["check_no"]
+    if not b.get("due_day"):
+        return 1
+    if s is None:
+        if "settings_cache" not in g:
+            g.settings_cache = get_settings()
+        s = g.settings_cache
+    return auto_check(b["due_day"], s)
+
+
 def bill_applies(b, start, end, chk):
     """Does bill template `b` belong on the pay period start..end (check number chk)?
 
     Optional start_date/end_date limit it to paychecks whose period overlaps that window.
     """
-    if not b["active"] or b["check_no"] not in (0, chk):
+    if not b["active"] or effective_check(b) not in (0, chk):
         return False
     if b.get("start_date") and end < parse_date(b["start_date"]):
         return False
@@ -467,7 +495,7 @@ def build_items(pid, start, end, chk, s, only_missing=False):
         existing = {(r["kind"], r["ref_id"]) for r in rows(
             "SELECT kind, ref_id FROM period_items WHERE period_id = ?", (pid,))}
     new = []
-    for b in rows("SELECT * FROM bill_templates WHERE active = 1 AND check_no IN (?, 0) ORDER BY sort, id", (chk,)):
+    for b in rows("SELECT * FROM bill_templates WHERE active = 1 ORDER BY sort, id"):
         if not bill_applies(b, start, end, chk):
             continue
         new.append(("bill", b["id"], b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"]))
@@ -658,7 +686,7 @@ def api_state():
     return jsonify(
         settings=s,
         categories=rows("SELECT * FROM categories ORDER BY archived, sort, id"),
-        bills=[{**b, "schedule": bill_schedule(b, s)} for b in
+        bills=[{**b, "schedule": bill_schedule(b, s), "effective_check": effective_check(b, s)} for b in
                rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id")],  # check_no 0 = every check
         cards=rows("SELECT * FROM cards ORDER BY active DESC, sort, id"),
         goals=rows("SELECT * FROM goals ORDER BY active DESC, sort, id"),
@@ -678,8 +706,9 @@ def deposit_plan(s):
     for chk in (1, 2):
         today_iso = date.today().isoformat()
         bills = sum(b["amount"] for b in rows(
-            "SELECT amount FROM bill_templates WHERE active = 1 AND check_no IN (?, 0) "
-            "AND (end_date IS NULL OR end_date = '' OR end_date >= ?)", (chk, today_iso)))
+            "SELECT * FROM bill_templates WHERE active = 1 "
+            "AND (end_date IS NULL OR end_date = '' OR end_date >= ?)", (today_iso,))
+            if effective_check(b, s) in (0, chk))
         mins = sum(min(c["min_payment"], c["balance"]) for c in cards
                    if c["check_no"] == chk and c["balance"] > 0.005)
         out[chk] = {"bills": money(bills), "card_mins": money(mins), "extra": money(extra),
@@ -712,6 +741,9 @@ def api_settings():
     # keep the current (not yet started) period's expected income in sync with the paycheck amount
     if any(k in data for k in ("paycheck", "raise_amount", "raise_date")):
         resync_expected_income()
+    if any(k in data for k in ("pay_day_1", "pay_day_2")):
+        for b in rows("SELECT id FROM bill_templates WHERE check_no = -1"):
+            sync_future_periods(b["id"])
     db().commit()
     return api_state()
 
@@ -720,7 +752,7 @@ def api_settings():
 
 TABLES = {
     "categories": ("categories", {"name": str, "color": str, "kind": str, "sort": int, "archived": int}),
-    "bills": ("bill_templates", {"name": str, "amount": money, "check_no": int, "due_day": int,
+    "bills": ("bill_templates", {"name": str, "amount": money, "check_no": int, "due_day": int,  # check_no -1 = automatic
                                  "pay_with": str, "active": int, "notes": str, "sort": int,
                                  "start_date": lambda v: parse_date(v).isoformat(),
                                  "end_date": lambda v: parse_date(v).isoformat()}),
