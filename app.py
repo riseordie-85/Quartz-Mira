@@ -410,7 +410,7 @@ def _due_date(start, end, due_day):
     return None
 
 
-AUTO_LEAD_DAYS = 3   # automatic: pay from the last payday at least this many days before the due date
+AUTO_LEAD_DAYS = 1   # automatic: pay from the paycheck right before the due date
 
 
 def auto_check(due_day, s):

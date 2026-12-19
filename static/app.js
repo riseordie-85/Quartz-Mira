@@ -897,7 +897,7 @@ function billSheet(id, preset = {}) {
       <label class="field"><span>Due day of month</span><input class="input" id="bDue" type="number" min="1" max="31" value="${b.due_day ?? ''}" placeholder="1–31" oninput="App.billHint()"></label>
     </div>
     <label class="field"><span>Paid from which check?</span><select class="input" id="bChk" onchange="App.billHint()">
-      <option value="-1" ${b.check_no === -1 ? 'selected' : ''}>Automatic (by due date)</option>
+      <option value="-1" ${b.check_no === -1 ? 'selected' : ''}>Automatic (check before it's due)</option>
       <option value="0" ${b.check_no === 0 ? 'selected' : ''}>Every check</option>
       <option value="1" ${b.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
       <option value="2" ${b.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select>
@@ -915,7 +915,7 @@ function billSheet(id, preset = {}) {
 function autoCheck(due) {
   const s = S.state.settings;
   const days = [s.pay_day_1, s.pay_day_2].map((v) => (v === 'last' ? 30 : Number(v))).sort((a, b) => a - b);
-  const t = Number(due) - 3;
+  const t = Number(due) - 1;
   return t >= days[1] ? 2 : t >= days[0] ? 1 : 2;
 }
 function goalHint() {
@@ -939,15 +939,15 @@ function cardHint() {
   const mode = Number(val('cChk'));
   const dues = [Number(val('cDue')), Number(val('cDue2'))].filter((d) => d >= 1 && d <= 31);
   const hl = (t) => `<b style="color:var(--accent-2)">${esc(t)}</b>`;
-  if (!dues.length) { h.innerHTML = mode === -1 ? 'Enter the due day and Mira picks the check for the minimum payment.' : 'The minimum always comes out of this check.'; return; }
+  if (!dues.length) { h.innerHTML = mode === -1 ? 'Enter the due day and the minimum comes out of the paycheck right before it.' : 'The minimum always comes out of this check.'; return; }
   if (dues.length === 2) {
     h.innerHTML = mode === -1
-      ? `Due twice a month, minimum paid each time: the ${ordinal(dues[0])} from your ${hl(checkLabel(autoCheck(dues[0])))}, the ${ordinal(dues[1])} from your ${hl(checkLabel(autoCheck(dues[1])))}.`
+      ? `Due the ${ordinal(dues[0])} → paid from the ${hl(checkLabel(autoCheck(dues[0])))} before it. Due the ${ordinal(dues[1])} → paid from the ${hl(checkLabel(autoCheck(dues[1])))} before it.`
       : `Both minimums (the ${ordinal(dues[0])} and ${ordinal(dues[1])}) come out of this check.`;
     return;
   }
   h.innerHTML = mode === -1
-    ? `The minimum comes out of your ${hl(checkLabel(autoCheck(dues[0])))}, the last payday at least 3 days before the ${ordinal(dues[0])}.`
+    ? `Due the ${ordinal(dues[0])} → paid from the ${hl(checkLabel(autoCheck(dues[0])))} before it.`
     : 'The minimum always comes out of this check.';
 }
 function billHint() {
@@ -955,8 +955,8 @@ function billHint() {
   const mode = Number(val('bChk')); const due = Number(val('bDue'));
   if (mode === -1) {
     h.innerHTML = due >= 1 && due <= 31
-      ? `Due the ${ordinal(due)} → paid from your <b style="color:var(--accent-2)">${esc(checkLabel(autoCheck(due)))}</b>, the last payday at least 3 days before it's due.`
-      : 'Enter a due day and Mira picks the last payday at least 3 days before it.';
+      ? `Due the ${ordinal(due)} → paid from the <b style="color:var(--accent-2)">${esc(checkLabel(autoCheck(due)))}</b> before it.`
+      : 'Enter a due day and it comes out of the paycheck right before it.';
   } else if (mode === 0) h.innerHTML = 'Comes out of both paychecks. The amount is per check.';
   else h.innerHTML = 'Always paid from this check.';
 }
@@ -995,7 +995,7 @@ async function cardSheet(id) {
       <label class="field"><span>2nd due day (optional)</span><input class="input" id="cDue2" type="number" min="1" max="31" value="${c.due_day_2 ?? ''}" placeholder="If due twice a month" oninput="App.cardHint()"></label>
     </div>
     <label class="field"><span>Minimum paid from</span><select class="input" id="cChk" onchange="App.cardHint()">
-      <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic (by due date)</option>
+      <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic (check before it's due)</option>
       <option value="1" ${c.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
       <option value="2" ${c.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select></label>
     <div class="sub" id="cHint" style="margin:-6px 0 14px"></div>
