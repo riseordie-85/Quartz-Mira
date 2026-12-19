@@ -29,11 +29,13 @@ The stack then shows up in Dockge as **quartz-mira**. To update, press **Update*
 
 ### Phone access (Tailscale + HTTPS)
 
+Other services already use Tailscale HTTPS ports (8443 is Quartz Notes sync), so check `sudo tailscale serve status` first. `tailscale serve` replaces an existing port mapping without warning.
+
 ```bash
-sudo tailscale serve --bg --https=8443 http://127.0.0.1:8100
+sudo tailscale serve --bg --https=8444 http://127.0.0.1:8100
 ```
 
-Open `https://rise-or-die.tail096730.ts.net:8443` in Chrome on the Fold, then choose **Add to Home screen → Install**. Long-press the icon to get a **Log** shortcut.
+Open `https://rise-or-die.tail096730.ts.net:8444` in Chrome on the Fold, then choose **Add to Home screen → Install**. Long-press the icon to get a **Log** shortcut.
 
 ### Backups
 
