@@ -354,6 +354,30 @@ function setupCard() {
 }
 
 // ------------------------------------------------------------------ CHECK
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function scheduledPayday(paid, n) {
+  // the payday as scheduled (e.g. the 10th), found within a few days of when the money actually lands
+  const st = S.state.settings;
+  const v = [st.pay_day_1, st.pay_day_2].map((x) => ({ x, k: x === 'last' ? 99 : Number(x) })).sort((a, b) => a.k - b.k)[(n || 1) - 1]?.x;
+  for (let off = -3; off <= 3; off++) {
+    const d = pd(paid); d.setDate(d.getDate() + off);
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    if ((v === 'last' && d.getDate() === last) || Number(v) === d.getDate()) return d;
+  }
+  return pd(paid);
+}
+function checkHeader(p) {
+  const per = p.period;
+  const sched = scheduledPayday(per.start_date, per.check_no);
+  const paid = pd(per.start_date);
+  const moved = iso(sched) !== per.start_date;
+  const title = `${MONTHS_LONG[sched.getMonth()]} ${checkLabel(per.check_no)}`;
+  const paidLine = `Paid ${DOW[paid.getDay()]}, ${fdate(per.start_date)}${moved ? ` <span class="faint">(the ${ordinal(sched.getDate())} is a ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][sched.getDay()]})</span>` : ''}`;
+  const nxt = pd(p.next_date);
+  return `<div class="t">${esc(title)}${p.is_current ? ' <span class="badge accent" style="vertical-align:middle">Current</span>' : ''}</div>
+    <div class="s">${paidLine}</div>
+    <div class="s">Lasts until next check · ${DOW[nxt.getDay()]}, ${fdate(p.next_date)}</div>`;
+}
 function viewCheck() {
   const p = S.viewPeriod;
   const per = p.period;
@@ -365,7 +389,7 @@ function viewCheck() {
   const sum = (arr) => arr.reduce((a, i) => a + i.amount, 0);
   return `<div class="period-nav">
       <button class="icon-btn" onclick="App.shiftPeriod('${p.prev_date}')" aria-label="Previous check">${ic('left')}</button>
-      <div class="mid"><div class="t">${fdate(per.start_date)} – ${fdate(per.end_date)}</div><div class="s">${esc(checkLabel(per.check_no))}${p.is_current ? ' · current' : ''}</div></div>
+      <div class="mid">${checkHeader(p)}</div>
       <button class="icon-btn" onclick="App.shiftPeriod('${p.next_date}')" aria-label="Next check">${ic('right')}</button>
     </div>
     ${!p.is_current ? `<div style="text-align:center;margin:-6px 0 12px"><button class="link" onclick="App.shiftPeriod('${today()}')">Back to the current check</button></div>` : ''}
