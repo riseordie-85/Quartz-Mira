@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS bill_templates (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0,
   check_no INTEGER NOT NULL DEFAULT 1, due_day INTEGER, pay_with TEXT NOT NULL DEFAULT 'bank',
-  active INTEGER NOT NULL DEFAULT 1, notes TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+  active INTEGER NOT NULL DEFAULT 1, notes TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT, end_date TEXT);
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, balance REAL NOT NULL DEFAULT 0, apr REAL NOT NULL DEFAULT 0,
   min_payment REAL NOT NULL DEFAULT 0, credit_limit REAL NOT NULL DEFAULT 0, due_day INTEGER,
@@ -142,6 +143,10 @@ def close_db(_exc):
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     conn.executescript(SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(bill_templates)")}
+    for col in ("start_date", "end_date"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE bill_templates ADD COLUMN {col} TEXT")
     have = {r[0] for r in conn.execute("SELECT key FROM settings")}
     for k, v in DEFAULT_SETTINGS.items():
         if k not in have:
@@ -397,6 +402,65 @@ def _due_date(start, end, due_day):
     return None
 
 
+def bill_applies(b, start, end, chk):
+    """Does bill template `b` belong on the pay period start..end (check number chk)?
+
+    Optional start_date/end_date limit it to paychecks whose period overlaps that window.
+    """
+    if not b["active"] or b["check_no"] not in (0, chk):
+        return False
+    if b.get("start_date") and end < parse_date(b["start_date"]):
+        return False
+    if b.get("end_date") and start > parse_date(b["end_date"]):
+        return False
+    return True
+
+
+def bill_schedule(b, s, limit=60):
+    """Remaining paychecks (from the current one on) that will include this bill."""
+    if not b["active"]:
+        return {"remaining": 0, "next": None, "last": None, "ended": False}
+    d = date.today()
+    if b.get("start_date"):
+        d = max(d, parse_date(b["start_date"]))
+    end_limit = parse_date(b["end_date"]) if b.get("end_date") else None
+    if end_limit and end_limit < date.today():
+        return {"remaining": 0, "next": None, "last": None, "ended": True}
+    first, last, n = None, None, 0
+    start, end, chk, nxt = period_bounds(d, s)   # the period containing the start (or today)
+    for _ in range(limit):
+        if end_limit and start > end_limit:
+            break
+        if bill_applies(b, start, end, chk):
+            n += 1
+            first = first or start.isoformat()
+            last = start.isoformat()
+        start, end, chk, nxt = period_bounds(nxt, s)
+    return {"remaining": n if end_limit else None, "next": first, "last": last if end_limit else None, "ended": False}
+
+
+def sync_future_periods(bill_id):
+    """After a bill changes, fix up pay periods that haven't started yet (the current one is left alone)."""
+    b = row("SELECT * FROM bill_templates WHERE id = ?", (bill_id,))
+    for p in rows("SELECT * FROM periods WHERE start_date > ?", (date.today().isoformat(),)):
+        start, end = parse_date(p["start_date"]), parse_date(p["end_date"])
+        items = rows("SELECT * FROM period_items WHERE period_id = ? AND kind = 'bill' AND ref_id = ?", (p["id"], bill_id))
+        if not b or not bill_applies(b, start, end, p["check_no"]):
+            for it in items:
+                if not it["paid"]:
+                    db().execute("DELETE FROM period_items WHERE id = ?", (it["id"],))
+            continue
+        if items:
+            for it in items:
+                if not it["paid"]:
+                    db().execute("UPDATE period_items SET name=?, amount=?, due_date=?, pay_with=? WHERE id=?",
+                                 (b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"], it["id"]))
+        else:
+            db().execute(
+                "INSERT INTO period_items(period_id, kind, ref_id, name, amount, due_date, pay_with, sort) VALUES (?,?,?,?,?,?,?,?)",
+                (p["id"], "bill", b["id"], b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"], 0))
+
+
 def build_items(pid, start, end, chk, s, only_missing=False):
     existing = set()
     if only_missing:
@@ -404,6 +468,8 @@ def build_items(pid, start, end, chk, s, only_missing=False):
             "SELECT kind, ref_id FROM period_items WHERE period_id = ?", (pid,))}
     new = []
     for b in rows("SELECT * FROM bill_templates WHERE active = 1 AND check_no IN (?, 0) ORDER BY sort, id", (chk,)):
+        if not bill_applies(b, start, end, chk):
+            continue
         new.append(("bill", b["id"], b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"]))
     for c in active_cards():
         if c["check_no"] == chk and c["balance"] > 0.005 and c["min_payment"] > 0:
@@ -592,7 +658,8 @@ def api_state():
     return jsonify(
         settings=s,
         categories=rows("SELECT * FROM categories ORDER BY archived, sort, id"),
-        bills=rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id"),  # check_no 0 = every check
+        bills=[{**b, "schedule": bill_schedule(b, s)} for b in
+               rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id")],  # check_no 0 = every check
         cards=rows("SELECT * FROM cards ORDER BY active DESC, sort, id"),
         goals=rows("SELECT * FROM goals ORDER BY active DESC, sort, id"),
         deposit=deposit_plan(s),
@@ -609,8 +676,10 @@ def deposit_plan(s):
     extra = money(s.get("extra_debt_per_check")) if any(c["balance"] > 0.005 for c in cards) else 0
     out = {}
     for chk in (1, 2):
+        today_iso = date.today().isoformat()
         bills = sum(b["amount"] for b in rows(
-            "SELECT amount FROM bill_templates WHERE active = 1 AND check_no IN (?, 0)", (chk,)))
+            "SELECT amount FROM bill_templates WHERE active = 1 AND check_no IN (?, 0) "
+            "AND (end_date IS NULL OR end_date = '' OR end_date >= ?)", (chk, today_iso)))
         mins = sum(min(c["min_payment"], c["balance"]) for c in cards
                    if c["check_no"] == chk and c["balance"] > 0.005)
         out[chk] = {"bills": money(bills), "card_mins": money(mins), "extra": money(extra),
@@ -652,7 +721,9 @@ def api_settings():
 TABLES = {
     "categories": ("categories", {"name": str, "color": str, "kind": str, "sort": int, "archived": int}),
     "bills": ("bill_templates", {"name": str, "amount": money, "check_no": int, "due_day": int,
-                                 "pay_with": str, "active": int, "notes": str, "sort": int}),
+                                 "pay_with": str, "active": int, "notes": str, "sort": int,
+                                 "start_date": lambda v: parse_date(v).isoformat(),
+                                 "end_date": lambda v: parse_date(v).isoformat()}),
     "cards": ("cards", {"name": str, "balance": money, "apr": float, "min_payment": money,
                         "credit_limit": money, "due_day": int, "check_no": int, "color": str,
                         "active": int, "sort": int}),
@@ -667,7 +738,7 @@ def _clean(fields, data):
         if k in data:
             v = data[k]
             if v in ("", None):
-                out[k] = None if k in ("due_day", "target_date") else (0 if cast in (int, float, money) else "")
+                out[k] = None if k in ("due_day", "target_date", "start_date", "end_date") else (0 if cast in (int, float, money) else "")
             else:
                 try:
                     out[k] = cast(v)
@@ -689,6 +760,8 @@ def api_create(kind):
         data["starting_balance"] = data.get("balance", 0)
     cols = ", ".join(data)
     cur = db().execute(f"INSERT INTO {table}({cols}) VALUES ({', '.join('?' * len(data))})", tuple(data.values()))
+    if kind == "bills":
+        sync_future_periods(cur.lastrowid)
     db().commit()
     return jsonify(row(f"SELECT * FROM {table} WHERE id = ?", (cur.lastrowid,)))
 
@@ -715,6 +788,8 @@ def api_update(kind, oid):
                          (oid, date.today().isoformat(), money(data["saved"] - old["saved"]), "Adjusted"))
     sets = ", ".join(f"{k} = ?" for k in data)
     db().execute(f"UPDATE {table} SET {sets} WHERE id = ?", (*data.values(), oid))
+    if kind == "bills":
+        sync_future_periods(oid)
     db().commit()
     return jsonify(row(f"SELECT * FROM {table} WHERE id = ?", (oid,)))
 
@@ -733,6 +808,8 @@ def api_delete(kind, oid):
         if kind == "goals":
             db().execute("DELETE FROM goal_events WHERE goal_id = ?", (oid,))
         db().execute(f"DELETE FROM {table} WHERE id = ?", (oid,))
+        if kind == "bills":
+            sync_future_periods(oid)
     db().commit()
     return jsonify(ok=True)
 
