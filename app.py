@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, balance REAL NOT NULL DEFAULT 0, apr REAL NOT NULL DEFAULT 0,
   min_payment REAL NOT NULL DEFAULT 0, credit_limit REAL NOT NULL DEFAULT 0, due_day INTEGER,
   check_no INTEGER NOT NULL DEFAULT 1, color TEXT NOT NULL DEFAULT '#f472b6',
-  starting_balance REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0);
+  starting_balance REAL NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0,
+  due_day_2 INTEGER);
 CREATE TABLE IF NOT EXISTS card_events (
   id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL, date TEXT NOT NULL, type TEXT NOT NULL,
   amount REAL NOT NULL, note TEXT NOT NULL DEFAULT '', item_id INTEGER, txn_id INTEGER);
@@ -148,6 +149,8 @@ def init_db():
     for col in ("start_date", "end_date"):
         if col not in cols:
             conn.execute(f"ALTER TABLE bill_templates ADD COLUMN {col} TEXT")
+    if "due_day_2" not in {r[1] for r in conn.execute("PRAGMA table_info(cards)")}:
+        conn.execute("ALTER TABLE cards ADD COLUMN due_day_2 INTEGER")
     if "start_date" not in {r[1] for r in conn.execute("PRAGMA table_info(goals)")}:
         conn.execute("ALTER TABLE goals ADD COLUMN start_date TEXT")
     have = {r[0] for r in conn.execute("SELECT key FROM settings")}
@@ -330,7 +333,8 @@ def simulate(cards, strategy, extra_monthly, custom=None, rollover=True, max_mon
     bal = {c["id"]: float(c["balance"]) for c in cards}
     info = {c["id"]: c for c in cards}
     order = [c["id"] for c in strategy_order(cards, strategy, custom)]
-    budget = sum(float(c["min_payment"]) for c in cards if c["balance"] > 0.005) + extra_monthly
+    mmin = {c["id"]: float(c["min_payment"]) * card_payments_per_month(c) for c in cards}
+    budget = sum(mmin[c["id"]] for c in cards if c["balance"] > 0.005) + extra_monthly
     paid_off, interest_by = {}, {cid: 0.0 for cid in bal}
     timeline = [round(sum(bal.values()), 2)]
     month = 0
@@ -344,7 +348,7 @@ def simulate(cards, strategy, extra_monthly, custom=None, rollover=True, max_mon
         pool = budget if rollover else None
         for cid in bal:
             if bal[cid] > 0.005:
-                p = min(float(info[cid]["min_payment"]), bal[cid])
+                p = min(mmin[cid], bal[cid])
                 bal[cid] -= p
                 if pool is not None:
                     pool -= p
@@ -470,10 +474,48 @@ def bill_schedule(b, s, limit=60):
     return {"remaining": n if end_limit else None, "next": first, "last": last if end_limit else None, "ended": False}
 
 
+def card_due_days(c):
+    return [d for d in (c.get("due_day"), c.get("due_day_2")) if d]
+
+
+def card_payments_per_month(c):
+    return max(1, len(card_due_days(c)))
+
+
+def card_due_checks(c, s=None):
+    """[(due_day, check)] for each due date of the card. A card with two due dates can split across both checks."""
+    days = card_due_days(c)
+    if not days:
+        return [(None, effective_check(c, s))]
+    out = []
+    for d in days:
+        if c["check_no"] == -1:
+            if s is None:
+                if "settings_cache" not in g:
+                    g.settings_cache = get_settings()
+                s = g.settings_cache
+            out.append((d, auto_check(d, s)))
+        else:
+            out.append((d, c["check_no"]))
+    return out
+
+
+def card_min_for_check(c, chk, s=None):
+    if not c["active"] or c["balance"] <= 0.005 or c["min_payment"] <= 0:
+        return 0.0, []
+    dues = [d for d, k in card_due_checks(c, s) if k == chk]
+    return min(c["min_payment"] * len(dues), c["balance"]), dues
+
+
 def card_min_item(c, start, end, chk):
-    if c and c["active"] and effective_check(c) == chk and c["balance"] > 0.005 and c["min_payment"] > 0:
-        return (f"{c['name']} minimum", min(c["min_payment"], c["balance"]), _due_date(start, end, c["due_day"]), "bank")
-    return None
+    if not c:
+        return None
+    amount, dues = card_min_for_check(c, chk)
+    if amount <= 0:
+        return None
+    due_dates = sorted(x for x in (_due_date(start, end, d) for d in dues if d) if x)
+    name = f"{c['name']} minimum" + (" ×2" if len(dues) > 1 else "")
+    return (name, amount, due_dates[0] if due_dates else None, "bank")
 
 
 def goal_item(gl, start, end):
@@ -723,7 +765,7 @@ def api_state():
         categories=rows("SELECT * FROM categories ORDER BY archived, sort, id"),
         bills=[{**b, "schedule": bill_schedule(b, s), "effective_check": effective_check(b, s)} for b in
                rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id")],  # check_no 0 = every check
-        cards=[{**c, "effective_check": effective_check(c, s)} for c in rows("SELECT * FROM cards ORDER BY active DESC, sort, id")],
+        cards=[{**c, "effective_check": effective_check(c, s), "due_checks": card_due_checks(c, s)} for c in rows("SELECT * FROM cards ORDER BY active DESC, sort, id")],
         goals=rows("SELECT * FROM goals ORDER BY active DESC, sort, id"),
         deposit=deposit_plan(s),
         today=date.today().isoformat(),
@@ -744,8 +786,7 @@ def deposit_plan(s):
             "SELECT * FROM bill_templates WHERE active = 1 "
             "AND (end_date IS NULL OR end_date = '' OR end_date >= ?)", (today_iso,))
             if effective_check(b, s) in (0, chk))
-        mins = sum(min(c["min_payment"], c["balance"]) for c in cards
-                   if effective_check(c, s) == chk and c["balance"] > 0.005)
+        mins = sum(card_min_for_check(c, chk, s)[0] for c in cards)
         out[chk] = {"bills": money(bills), "card_mins": money(mins), "extra": money(extra),
                     "goals": money(goal_total), "total": money(bills + mins + extra + goal_total)}
     need = max(out[1]["total"], out[2]["total"])
@@ -795,7 +836,7 @@ TABLES = {
                                  "end_date": lambda v: parse_date(v).isoformat()}),
     "cards": ("cards", {"name": str, "balance": money, "apr": float, "min_payment": money,
                         "credit_limit": money, "due_day": int, "check_no": int, "color": str,
-                        "active": int, "sort": int}),
+                        "active": int, "sort": int, "due_day_2": int}),
     "goals": ("goals", {"name": str, "target": money, "saved": money, "per_check": money,
                         "target_date": str, "color": str, "active": int, "sort": int, "notes": str,
                         "start_date": lambda v: parse_date(v).isoformat()}),
@@ -811,7 +852,7 @@ def _clean(fields, data):
         if k in data:
             v = data[k]
             if v in ("", None):
-                out[k] = None if k in ("due_day", "target_date", "start_date", "end_date") else (0 if cast in (int, float, money) else "")
+                out[k] = None if k in ("due_day", "due_day_2", "target_date", "start_date", "end_date") else (0 if cast in (int, float, money) else "")
             else:
                 try:
                     out[k] = cast(v)

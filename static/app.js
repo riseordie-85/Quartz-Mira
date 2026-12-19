@@ -594,7 +594,7 @@ function viewDebt() {
             <div class="order-num ${idx === 0 ? 'first' : ''}">${idx >= 0 ? idx + 1 : ic('tick')}</div>
             <div class="grow">
               <div style="display:flex;justify-content:space-between;gap:8px"><div class="title">${esc(c.name)}</div><div class="amt money">${fmt(c.balance)}</div></div>
-              <div class="desc">${c.apr}% APR · min ${fmt0(c.min_payment)} · ${esc(checkLabel(c.effective_check ?? c.check_no))}${c.check_no === -1 ? ' (auto)' : ''}${c.due_day ? ` · due the ${ordinal(c.due_day)}` : ''}</div>
+              <div class="desc">${c.apr}% APR · min ${fmt0(c.min_payment)}${c.due_day_2 ? ' twice a month' : ''} · ${c.due_day_2 ? `due the ${ordinal(c.due_day)} & ${ordinal(c.due_day_2)}` : `${esc(checkLabel(c.effective_check ?? c.check_no))}${c.check_no === -1 ? ' (auto)' : ''}${c.due_day ? ` · due the ${ordinal(c.due_day)}` : ''}`}</div>
               ${util != null ? `<div class="bar thin" style="margin:8px 0 4px"><span style="width:${Math.min(100, util)}%;background:${utilColor(util)}"></span></div>
               <div class="desc">${Math.round(util)}% of ${fmt0(c.credit_limit)}${cp?.payoff_month ? ` · paid off ${monthsFromNow(cp.payoff_month)}` : c.balance <= 0 ? ' · paid off' : ''}</div>` : ''}
             </div></div>`;
@@ -936,9 +936,18 @@ function goalHint() {
 }
 function cardHint() {
   const h = $('#cHint'); if (!h) return;
-  const mode = Number(val('cChk')); const due = Number(val('cDue'));
+  const mode = Number(val('cChk'));
+  const dues = [Number(val('cDue')), Number(val('cDue2'))].filter((d) => d >= 1 && d <= 31);
+  const hl = (t) => `<b style="color:var(--accent-2)">${esc(t)}</b>`;
+  if (!dues.length) { h.innerHTML = mode === -1 ? 'Enter the due day and Mira picks the check for the minimum payment.' : 'The minimum always comes out of this check.'; return; }
+  if (dues.length === 2) {
+    h.innerHTML = mode === -1
+      ? `Due twice a month, minimum paid each time: the ${ordinal(dues[0])} from your ${hl(checkLabel(autoCheck(dues[0])))}, the ${ordinal(dues[1])} from your ${hl(checkLabel(autoCheck(dues[1])))}.`
+      : `Both minimums (the ${ordinal(dues[0])} and ${ordinal(dues[1])}) come out of this check.`;
+    return;
+  }
   h.innerHTML = mode === -1
-    ? (due >= 1 && due <= 31 ? `The minimum comes out of your <b style="color:var(--accent-2)">${esc(checkLabel(autoCheck(due)))}</b>, the last payday at least 3 days before the ${ordinal(due)}.` : 'Enter the due day and Mira picks the check for the minimum payment.')
+    ? `The minimum comes out of your ${hl(checkLabel(autoCheck(dues[0])))}, the last payday at least 3 days before the ${ordinal(dues[0])}.`
     : 'The minimum always comes out of this check.';
 }
 function billHint() {
@@ -978,16 +987,17 @@ async function cardSheet(id) {
       <label class="field"><span>APR</span><div class="prefix pct"><input class="input" id="cApr" inputmode="decimal" value="${c.apr}" placeholder="29.99"></div></label>
     </div>
     <div class="field-row">
-      <label class="field"><span>Minimum payment</span><div class="prefix"><input class="input" id="cMin" inputmode="decimal" value="${c.min_payment}"></div></label>
+      <label class="field"><span>Minimum payment${c.due_day_2 ? ' (each)' : ''}</span><div class="prefix"><input class="input" id="cMin" inputmode="decimal" value="${c.min_payment}"></div></label>
       <label class="field"><span>Credit limit</span><div class="prefix"><input class="input" id="cLim" inputmode="decimal" value="${c.credit_limit}"></div></label>
     </div>
     <div class="field-row">
       <label class="field"><span>Due day</span><input class="input" id="cDue" type="number" min="1" max="31" value="${c.due_day ?? ''}" oninput="App.cardHint()"></label>
-      <label class="field"><span>Minimum paid from</span><select class="input" id="cChk" onchange="App.cardHint()">
-        <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic</option>
-        <option value="1" ${c.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
-        <option value="2" ${c.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select></label>
+      <label class="field"><span>2nd due day (optional)</span><input class="input" id="cDue2" type="number" min="1" max="31" value="${c.due_day_2 ?? ''}" placeholder="If due twice a month" oninput="App.cardHint()"></label>
     </div>
+    <label class="field"><span>Minimum paid from</span><select class="input" id="cChk" onchange="App.cardHint()">
+      <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic (by due date)</option>
+      <option value="1" ${c.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
+      <option value="2" ${c.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select></label>
     <div class="sub" id="cHint" style="margin:-6px 0 14px"></div>
     <div class="btn-row" style="margin-bottom:6px">${id ? `<button class="btn danger" onclick="App.delThing('cards', ${id})">Delete</button>` : ''}<button class="btn primary" style="flex:1" onclick="App.saveCard(${id || 0})">Save card</button></div>
     ${id ? `<hr class="sep">
@@ -1001,7 +1011,8 @@ async function cardSheet(id) {
   cardHint();
 }
 async function saveCard(id) {
-  const body = { name: val('cName').trim(), balance: num(val('cBal')), apr: num(val('cApr')), min_payment: num(val('cMin')), credit_limit: num(val('cLim')), due_day: val('cDue'), check_no: Number(val('cChk')) };
+  const body = { name: val('cName').trim(), balance: num(val('cBal')), apr: num(val('cApr')), min_payment: num(val('cMin')), credit_limit: num(val('cLim')), due_day: val('cDue'), due_day_2: val('cDue2'), check_no: Number(val('cChk')) };
+  if (body.due_day_2 && !body.due_day) { body.due_day = body.due_day_2; body.due_day_2 = ''; }
   if (!body.name) return toast('Give the card a name');
   if (body.check_no === -1 && !body.due_day) return toast('Automatic needs a due day — add one or pick a check');
   await guard(() => (id ? api('PUT', `/api/cards/${id}`, body) : api('POST', '/api/cards', body)));
