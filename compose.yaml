@@ -1,0 +1,15 @@
+services:
+  mira:
+    image: ghcr.io/riseordie-85/quartzmira:latest
+    # To build on the NUC instead of pulling from GitHub, swap the line above for:
+    # build: .
+    container_name: quartz-mira
+    restart: unless-stopped
+    ports:
+      - "${MIRA_PORT:-8090}:8090"
+    environment:
+      - TZ=America/Denver
+      - APP_PASSWORD=${APP_PASSWORD:-}
+      - SECRET_KEY=${SECRET_KEY:-}
+    volumes:
+      - ./data:/data
