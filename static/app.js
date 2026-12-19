@@ -594,7 +594,7 @@ function viewDebt() {
             <div class="order-num ${idx === 0 ? 'first' : ''}">${idx >= 0 ? idx + 1 : ic('tick')}</div>
             <div class="grow">
               <div style="display:flex;justify-content:space-between;gap:8px"><div class="title">${esc(c.name)}</div><div class="amt money">${fmt(c.balance)}</div></div>
-              <div class="desc">${c.apr}% APR · min ${fmt0(c.min_payment)} · ${esc(checkLabel(c.check_no))}${c.due_day ? ` · due the ${ordinal(c.due_day)}` : ''}</div>
+              <div class="desc">${c.apr}% APR · min ${fmt0(c.min_payment)} · ${esc(checkLabel(c.effective_check ?? c.check_no))}${c.check_no === -1 ? ' (auto)' : ''}${c.due_day ? ` · due the ${ordinal(c.due_day)}` : ''}</div>
               ${util != null ? `<div class="bar thin" style="margin:8px 0 4px"><span style="width:${Math.min(100, util)}%;background:${utilColor(util)}"></span></div>
               <div class="desc">${Math.round(util)}% of ${fmt0(c.credit_limit)}${cp?.payoff_month ? ` · paid off ${monthsFromNow(cp.payoff_month)}` : c.balance <= 0 ? ' · paid off' : ''}</div>` : ''}
             </div></div>`;
@@ -616,12 +616,13 @@ function creditTips() {
 }
 
 // ------------------------------------------------------------------ GOALS
+function checksBetween(a, b) { return Math.max(1, Math.round((pd(b) - pd(a)) / 864e5 / 15.2)); }
 function goalMath(g) {
   const left = Math.max(0, g.target - g.saved);
   let need = null, checks = null;
   if (g.target_date && left > 0) {
-    const days = (pd(g.target_date) - pd(today())) / 864e5;
-    checks = Math.max(1, Math.round(days / 15.2));
+    const from = g.start_date && g.start_date > today() ? g.start_date : today();
+    checks = checksBetween(from, g.target_date);
     need = left / checks;
   }
   const eta = g.per_check > 0 && left > 0 ? Math.ceil(left / g.per_check) : null;
@@ -651,7 +652,7 @@ function viewGoals() {
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
           <div class="cat-ic" style="background:${g.color}22;color:${g.color}">${ic('goals')}</div>
           <div style="flex:1;min-width:0"><div class="title" style="font-weight:700;font-size:16px">${esc(g.name)}</div>
-            <div class="sub">${g.per_check > 0 ? `${fmt(g.per_check)} per check` : 'No set amount per check'}${g.target_date ? ` · by ${fdate(g.target_date, { year: true })}` : ''}</div></div>
+            <div class="sub">${g.per_check > 0 ? `${fmt(g.per_check)} per check` : 'No set amount per check'}${g.start_date && g.start_date > today() ? ` · starts ${fdate(g.start_date)}` : ''}${g.target_date ? ` · by ${fdate(g.target_date, { year: true })}` : ''}</div></div>
           <button class="icon-btn" onclick="App.goalSheet(${g.id})" aria-label="Edit">${ic('gear')}</button>
         </div>
         <div style="display:flex;align-items:baseline;justify-content:space-between"><span style="font-size:24px;font-weight:750" class="money">${fmt(g.saved)}</span>${g.target > 0 ? `<span class="muted money">of ${fmt0(g.target)}</span>` : ''}</div>
@@ -917,6 +918,29 @@ function autoCheck(due) {
   const t = Number(due) - 3;
   return t >= days[1] ? 2 : t >= days[0] ? 1 : 2;
 }
+function goalHint() {
+  const h = $('#gHint'); if (!h) return;
+  const target = num(val('gTarget')), saved = num(val('gSaved')), per = num(val('gPer'));
+  const start = val('gStart'), end = val('gDate');
+  const from = start && start > today() ? start : today();
+  const bits = [];
+  if (start && start > today()) bits.push(`Savings starts on your first paycheck on or after ${fdate(start)}.`);
+  if (end && target > saved) {
+    const n = checksBetween(from, end); const need = (target - saved) / n;
+    bits.push(`${plural(n, 'paycheck')} until ${fdate(end, { year: true })} — <b style="color:var(--accent-2)">${fmt(need)}</b> per check reaches ${fmt0(target)}.` + (per > 0 && per < need - 0.5 ? ' <span class="warn">Your amount is short of that.</span>' : ''));
+  } else if (!end && target > saved && per > 0) {
+    bits.push(`At ${fmt(per)} per check, about ${plural(Math.ceil((target - saved) / per), 'paycheck')} to reach ${fmt0(target)}.`);
+  }
+  bits.push('This amount is added to every paycheck automatically.');
+  h.innerHTML = bits.join(' ');
+}
+function cardHint() {
+  const h = $('#cHint'); if (!h) return;
+  const mode = Number(val('cChk')); const due = Number(val('cDue'));
+  h.innerHTML = mode === -1
+    ? (due >= 1 && due <= 31 ? `The minimum comes out of your <b style="color:var(--accent-2)">${esc(checkLabel(autoCheck(due)))}</b>, the last payday at least 3 days before the ${ordinal(due)}.` : 'Enter the due day and Mira picks the check for the minimum payment.')
+    : 'The minimum always comes out of this check.';
+}
 function billHint() {
   const h = $('#bHint'); if (!h) return;
   const mode = Number(val('bChk')); const due = Number(val('bDue'));
@@ -945,7 +969,7 @@ async function delThing(kind, id) {
 
 // cards
 async function cardSheet(id) {
-  const c = id ? cardById(id) : { name: '', balance: '', apr: '', min_payment: '', credit_limit: '', due_day: '', check_no: 1, color: '#f472b6', active: 1 };
+  const c = id ? cardById(id) : { name: '', balance: '', apr: '', min_payment: '', credit_limit: '', due_day: '', check_no: -1, color: '#f472b6', active: 1 };
   const events = id ? await GET(`/api/cards/${id}/events`) : [];
   openSheet(id ? esc(c.name) : 'New card', `
     <label class="field"><span>Card name</span><input class="input" id="cName" value="${esc(c.name)}" placeholder="Capital One Platinum"></label>
@@ -958,11 +982,13 @@ async function cardSheet(id) {
       <label class="field"><span>Credit limit</span><div class="prefix"><input class="input" id="cLim" inputmode="decimal" value="${c.credit_limit}"></div></label>
     </div>
     <div class="field-row">
-      <label class="field"><span>Due day</span><input class="input" id="cDue" type="number" min="1" max="31" value="${c.due_day ?? ''}"></label>
-      <div class="field"><span>Paid from</span><div class="seg full" id="cChk">
-        <button data-n="1" class="${c.check_no === 1 ? 'on' : ''}" onclick="App.segPick('cChk', this)">${esc(dayLabel([S.state.settings.pay_day_1, S.state.settings.pay_day_2].sort((a, b) => (a === 'last' ? 99 : a) - (b === 'last' ? 99 : b))[0]))}</button>
-        <button data-n="2" class="${c.check_no === 2 ? 'on' : ''}" onclick="App.segPick('cChk', this)">${esc(dayLabel([S.state.settings.pay_day_1, S.state.settings.pay_day_2].sort((a, b) => (a === 'last' ? 99 : a) - (b === 'last' ? 99 : b))[1]))}</button></div></div>
+      <label class="field"><span>Due day</span><input class="input" id="cDue" type="number" min="1" max="31" value="${c.due_day ?? ''}" oninput="App.cardHint()"></label>
+      <label class="field"><span>Minimum paid from</span><select class="input" id="cChk" onchange="App.cardHint()">
+        <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic</option>
+        <option value="1" ${c.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
+        <option value="2" ${c.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select></label>
     </div>
+    <div class="sub" id="cHint" style="margin:-6px 0 14px"></div>
     <div class="btn-row" style="margin-bottom:6px">${id ? `<button class="btn danger" onclick="App.delThing('cards', ${id})">Delete</button>` : ''}<button class="btn primary" style="flex:1" onclick="App.saveCard(${id || 0})">Save card</button></div>
     ${id ? `<hr class="sep">
       <div class="field"><span>Log a payment or charge</span>
@@ -972,10 +998,12 @@ async function cardSheet(id) {
       <div class="sub" style="margin:12px 0 4px">When your statement comes, update the balance above so interest is included.</div>
       <div class="list">${events.slice(0, 15).map((e) => `<div class="row"><div class="grow"><div class="title">${esc(e.note || e.type)}</div><div class="desc">${fdate(e.date, { year: true })} · ${e.type}</div></div>
         <div class="amt money ${e.amount < 0 ? 'good' : ''}">${e.amount < 0 ? '−' : '+'}${fmt(Math.abs(e.amount))}</div></div>`).join('') || '<div class="empty">No activity yet.</div>'}</div>` : ''}`);
+  cardHint();
 }
 async function saveCard(id) {
-  const body = { name: val('cName').trim(), balance: num(val('cBal')), apr: num(val('cApr')), min_payment: num(val('cMin')), credit_limit: num(val('cLim')), due_day: val('cDue'), check_no: Number(segVal('cChk') || 1) };
+  const body = { name: val('cName').trim(), balance: num(val('cBal')), apr: num(val('cApr')), min_payment: num(val('cMin')), credit_limit: num(val('cLim')), due_day: val('cDue'), check_no: Number(val('cChk')) };
   if (!body.name) return toast('Give the card a name');
+  if (body.check_no === -1 && !body.due_day) return toast('Automatic needs a due day — add one or pick a check');
   await guard(() => (id ? api('PUT', `/api/cards/${id}`, body) : api('POST', '/api/cards', body)));
   closeSheet(); S.debtPreview = null; await refresh(); toast('Card saved');
 }
@@ -1009,26 +1037,30 @@ async function savePlan() {
 
 // goals
 function goalSheet(id, preset = {}) {
-  const g = id ? S.state.goals.find((x) => x.id === id) : { name: '', target: '', saved: 0, per_check: '', target_date: '', color: '#5eead4', active: 1, ...preset };
+  const g = id ? S.state.goals.find((x) => x.id === id) : { name: '', target: '', saved: 0, per_check: '', target_date: '', start_date: '', color: '#5eead4', active: 1, ...preset };
   const colors = ['#5eead4', '#8b7cf6', '#f472b6', '#fbbf24', '#60a5fa', '#a3e635', '#fb923c'];
   openSheet(id ? 'Edit goal' : 'New goal', `
     <label class="field"><span>Goal</span><input class="input" id="gName" value="${esc(g.name)}" placeholder="Emergency fund"></label>
     <div class="field-row">
-      <label class="field"><span>Target (optional)</span><div class="prefix"><input class="input" id="gTarget" inputmode="decimal" value="${g.target || ''}"></div></label>
-      <label class="field"><span>Saved so far</span><div class="prefix"><input class="input" id="gSaved" inputmode="decimal" value="${g.saved || ''}"></div></label>
+      <label class="field"><span>Target (optional)</span><div class="prefix"><input class="input" id="gTarget" inputmode="decimal" value="${g.target || ''}" oninput="App.goalHint()"></div></label>
+      <label class="field"><span>Saved so far</span><div class="prefix"><input class="input" id="gSaved" inputmode="decimal" value="${g.saved || ''}" oninput="App.goalHint()"></div></label>
     </div>
+    <label class="field"><span>From each paycheck</span><div class="prefix"><input class="input" id="gPer" inputmode="decimal" value="${g.per_check || ''}" oninput="App.goalHint()"></div></label>
     <div class="field-row">
-      <label class="field"><span>From each paycheck</span><div class="prefix"><input class="input" id="gPer" inputmode="decimal" value="${g.per_check || ''}"></div></label>
-      <label class="field"><span>Target date (optional)</span><input class="input" type="date" id="gDate" value="${g.target_date || ''}"></label>
+      <label class="field"><span>Start saving (optional)</span><input class="input" type="date" id="gStart" value="${g.start_date || ''}" onchange="App.goalHint()"></label>
+      <label class="field"><span>Goal date (optional)</span><input class="input" type="date" id="gDate" value="${g.target_date || ''}" onchange="App.goalHint()"></label>
     </div>
+    <div class="sub" id="gHint" style="margin:-6px 0 14px"></div>
     <div class="field"><span>Color</span><div class="btn-row" id="gColor">${colors.map((c) => `<button data-c="${c}" class="${g.color === c ? 'on' : ''}" onclick="App.segPick('gColor', this)" style="width:34px;height:34px;border-radius:10px;border:2px solid ${g.color === c ? '#fff' : 'transparent'};background:${c}" aria-label="${c}"></button>`).join('')}</div></div>
     <label class="field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="gAct" ${g.active ? 'checked' : ''} style="width:20px;height:20px;accent-color:#8b7cf6"> <span style="font-size:14px;color:var(--text)">Active (include in paychecks)</span></label>
     <div class="btn-row">${id ? `<button class="btn danger" onclick="App.delThing('goals', ${id})">Delete</button>` : ''}<button class="btn primary" style="flex:1" onclick="App.saveGoal(${id || 0})">Save goal</button></div>`);
+  goalHint();
   document.querySelectorAll('#gColor button').forEach((b) => b.addEventListener('click', () => document.querySelectorAll('#gColor button').forEach((x) => (x.style.borderColor = x === b ? '#fff' : 'transparent'))));
 }
 async function saveGoal(id) {
-  const body = { name: val('gName').trim(), target: num(val('gTarget')), saved: num(val('gSaved')), per_check: num(val('gPer')), target_date: val('gDate'), color: segVal('gColor', 'c') || '#5eead4', active: $('#gAct').checked ? 1 : 0 };
+  const body = { name: val('gName').trim(), target: num(val('gTarget')), saved: num(val('gSaved')), per_check: num(val('gPer')), target_date: val('gDate'), start_date: val('gStart'), color: segVal('gColor', 'c') || '#5eead4', active: $('#gAct').checked ? 1 : 0 };
   if (!body.name) return toast('Give the goal a name');
+  if (body.start_date && body.target_date && body.target_date <= body.start_date) return toast('The goal date needs to be after the start date');
   await guard(() => (id ? api('PUT', `/api/goals/${id}`, body) : api('POST', '/api/goals', body)));
   closeSheet(); await refresh(); toast('Goal saved');
 }
@@ -1085,7 +1117,7 @@ window.App = {
   quickAdd, qCat, qKind, saveTxn, editTxn, deleteTxn,
   billSheet, saveBill, segPick, delThing, cardSheet, saveCard, cardEvent, previewExtra, setStrategy, savePlan,
   goalSheet, saveGoal, goalMoney, saveGoalMoney, catSheet, saveCat,
-  savePaySettings, clearRaise, billHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
+  savePaySettings, clearRaise, billHint, cardHint, goalHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
   setSpendTab: (t) => { S.spendTab = t; render(); },
   setSpendRange: (r) => { S.spendRange = r; render(); },
   setCat: (c) => { S.catFilter = c; render(); },

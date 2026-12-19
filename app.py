@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS card_events (
 CREATE TABLE IF NOT EXISTS goals (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, target REAL NOT NULL DEFAULT 0, saved REAL NOT NULL DEFAULT 0,
   per_check REAL NOT NULL DEFAULT 0, target_date TEXT, color TEXT NOT NULL DEFAULT '#5eead4',
-  active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '');
+  active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '',
+  start_date TEXT);
 CREATE TABLE IF NOT EXISTS goal_events (
   id INTEGER PRIMARY KEY, goal_id INTEGER NOT NULL, date TEXT NOT NULL, amount REAL NOT NULL,
   note TEXT NOT NULL DEFAULT '', item_id INTEGER);
@@ -147,6 +148,8 @@ def init_db():
     for col in ("start_date", "end_date"):
         if col not in cols:
             conn.execute(f"ALTER TABLE bill_templates ADD COLUMN {col} TEXT")
+    if "start_date" not in {r[1] for r in conn.execute("PRAGMA table_info(goals)")}:
+        conn.execute("ALTER TABLE goals ADD COLUMN start_date TEXT")
     have = {r[0] for r in conn.execute("SELECT key FROM settings")}
     for k, v in DEFAULT_SETTINGS.items():
         if k not in have:
@@ -418,7 +421,7 @@ def auto_check(due_day, s):
 
 
 def effective_check(b, s=None):
-    """check_no as stored: -1 automatic (by due day), 0 every check, 1/2 a specific check."""
+    """check_no as stored: -1 automatic (by due day), 0 every check, 1/2 a specific check. Works for bills and cards."""
     if b["check_no"] != -1:
         return b["check_no"]
     if not b.get("due_day"):
@@ -467,26 +470,58 @@ def bill_schedule(b, s, limit=60):
     return {"remaining": n if end_limit else None, "next": first, "last": last if end_limit else None, "ended": False}
 
 
-def sync_future_periods(bill_id):
-    """After a bill changes, fix up pay periods that haven't started yet (the current one is left alone)."""
-    b = row("SELECT * FROM bill_templates WHERE id = ?", (bill_id,))
+def card_min_item(c, start, end, chk):
+    if c and c["active"] and effective_check(c) == chk and c["balance"] > 0.005 and c["min_payment"] > 0:
+        return (f"{c['name']} minimum", min(c["min_payment"], c["balance"]), _due_date(start, end, c["due_day"]), "bank")
+    return None
+
+
+def goal_item(gl, start, end):
+    if not gl or not gl["active"] or gl["per_check"] <= 0:
+        return None
+    if gl["target"] > 0 and gl["saved"] >= gl["target"]:
+        return None
+    # starts on the first paycheck on/after start_date (3 days of slack for weekend paydays)
+    if gl.get("start_date") and start < parse_date(gl["start_date"]) - timedelta(days=3):
+        return None
+    amt = gl["per_check"] if gl["target"] <= 0 else min(gl["per_check"], gl["target"] - gl["saved"])
+    return (gl["name"], amt, None, "bank")
+
+
+def bill_item(b, start, end, chk):
+    if b and bill_applies(b, start, end, chk):
+        return (b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"])
+    return None
+
+
+def sync_future_periods(ref_id, kind="bill"):
+    """After a bill, card or goal changes, fix up pay periods that haven't started yet.
+
+    The current period is left alone so nothing already paid gets undone; it has "Pull in new bills".
+    """
+    table = {"bill": "bill_templates", "card_min": "cards", "goal": "goals"}[kind]
+    obj = row(f"SELECT * FROM {table} WHERE id = ?", (ref_id,))
     for p in rows("SELECT * FROM periods WHERE start_date > ?", (date.today().isoformat(),)):
-        start, end = parse_date(p["start_date"]), parse_date(p["end_date"])
-        items = rows("SELECT * FROM period_items WHERE period_id = ? AND kind = 'bill' AND ref_id = ?", (p["id"], bill_id))
-        if not b or not bill_applies(b, start, end, p["check_no"]):
+        start, end, chk = parse_date(p["start_date"]), parse_date(p["end_date"]), p["check_no"]
+        want = (bill_item(obj, start, end, chk) if kind == "bill"
+                else card_min_item(obj, start, end, chk) if kind == "card_min"
+                else goal_item(obj, start, end))
+        items = rows("SELECT * FROM period_items WHERE period_id = ? AND kind = ? AND ref_id = ?", (p["id"], kind, ref_id))
+        if not want:
             for it in items:
                 if not it["paid"]:
                     db().execute("DELETE FROM period_items WHERE id = ?", (it["id"],))
             continue
+        name, amount, due, pay_with = want
         if items:
             for it in items:
                 if not it["paid"]:
                     db().execute("UPDATE period_items SET name=?, amount=?, due_date=?, pay_with=? WHERE id=?",
-                                 (b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"], it["id"]))
+                                 (name, money(amount), due, pay_with, it["id"]))
         else:
             db().execute(
                 "INSERT INTO period_items(period_id, kind, ref_id, name, amount, due_date, pay_with, sort) VALUES (?,?,?,?,?,?,?,?)",
-                (p["id"], "bill", b["id"], b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"], 0))
+                (p["id"], kind, ref_id, name, money(amount), due, pay_with, 0))
 
 
 def build_items(pid, start, end, chk, s, only_missing=False):
@@ -500,17 +535,17 @@ def build_items(pid, start, end, chk, s, only_missing=False):
             continue
         new.append(("bill", b["id"], b["name"], b["amount"], _due_date(start, end, b["due_day"]), b["pay_with"]))
     for c in active_cards():
-        if c["check_no"] == chk and c["balance"] > 0.005 and c["min_payment"] > 0:
-            new.append(("card_min", c["id"], f"{c['name']} minimum", min(c["min_payment"], c["balance"]),
-                        _due_date(start, end, c["due_day"]), "bank"))
+        it = card_min_item(c, start, end, chk)
+        if it:
+            new.append(("card_min", c["id"], *it))
     extra = money(s.get("extra_debt_per_check"))
     tgt = extra_target(s)
     if extra > 0 and tgt:
         new.append(("card_extra", tgt["id"], f"Extra → {tgt['name']}", extra, None, "bank"))
     for gl in rows("SELECT * FROM goals WHERE active = 1 AND per_check > 0 ORDER BY sort, id"):
-        if gl["target"] <= 0 or gl["saved"] < gl["target"]:
-            amt = gl["per_check"] if gl["target"] <= 0 else min(gl["per_check"], gl["target"] - gl["saved"])
-            new.append(("goal", gl["id"], gl["name"], amt, None, "bank"))
+        it = goal_item(gl, start, end)
+        if it:
+            new.append(("goal", gl["id"], *it))
     for i, (kind, ref, name, amt, due, pw) in enumerate(new):
         if only_missing and (kind, ref) in existing:
             continue
@@ -688,7 +723,7 @@ def api_state():
         categories=rows("SELECT * FROM categories ORDER BY archived, sort, id"),
         bills=[{**b, "schedule": bill_schedule(b, s), "effective_check": effective_check(b, s)} for b in
                rows("SELECT * FROM bill_templates ORDER BY check_no, COALESCE(due_day, 99), sort, id")],  # check_no 0 = every check
-        cards=rows("SELECT * FROM cards ORDER BY active DESC, sort, id"),
+        cards=[{**c, "effective_check": effective_check(c, s)} for c in rows("SELECT * FROM cards ORDER BY active DESC, sort, id")],
         goals=rows("SELECT * FROM goals ORDER BY active DESC, sort, id"),
         deposit=deposit_plan(s),
         today=date.today().isoformat(),
@@ -710,7 +745,7 @@ def deposit_plan(s):
             "AND (end_date IS NULL OR end_date = '' OR end_date >= ?)", (today_iso,))
             if effective_check(b, s) in (0, chk))
         mins = sum(min(c["min_payment"], c["balance"]) for c in cards
-                   if c["check_no"] == chk and c["balance"] > 0.005)
+                   if effective_check(c, s) == chk and c["balance"] > 0.005)
         out[chk] = {"bills": money(bills), "card_mins": money(mins), "extra": money(extra),
                     "goals": money(goal_total), "total": money(bills + mins + extra + goal_total)}
     need = max(out[1]["total"], out[2]["total"])
@@ -744,6 +779,8 @@ def api_settings():
     if any(k in data for k in ("pay_day_1", "pay_day_2")):
         for b in rows("SELECT id FROM bill_templates WHERE check_no = -1"):
             sync_future_periods(b["id"])
+        for c in rows("SELECT id FROM cards WHERE check_no = -1"):
+            sync_future_periods(c["id"], "card_min")
     db().commit()
     return api_state()
 
@@ -760,8 +797,12 @@ TABLES = {
                         "credit_limit": money, "due_day": int, "check_no": int, "color": str,
                         "active": int, "sort": int}),
     "goals": ("goals", {"name": str, "target": money, "saved": money, "per_check": money,
-                        "target_date": str, "color": str, "active": int, "sort": int, "notes": str}),
+                        "target_date": str, "color": str, "active": int, "sort": int, "notes": str,
+                        "start_date": lambda v: parse_date(v).isoformat()}),
 }
+
+
+SYNC_KIND = {"bills": "bill", "cards": "card_min", "goals": "goal"}
 
 
 def _clean(fields, data):
@@ -792,8 +833,8 @@ def api_create(kind):
         data["starting_balance"] = data.get("balance", 0)
     cols = ", ".join(data)
     cur = db().execute(f"INSERT INTO {table}({cols}) VALUES ({', '.join('?' * len(data))})", tuple(data.values()))
-    if kind == "bills":
-        sync_future_periods(cur.lastrowid)
+    if kind in SYNC_KIND:
+        sync_future_periods(cur.lastrowid, SYNC_KIND[kind])
     db().commit()
     return jsonify(row(f"SELECT * FROM {table} WHERE id = ?", (cur.lastrowid,)))
 
@@ -820,8 +861,8 @@ def api_update(kind, oid):
                          (oid, date.today().isoformat(), money(data["saved"] - old["saved"]), "Adjusted"))
     sets = ", ".join(f"{k} = ?" for k in data)
     db().execute(f"UPDATE {table} SET {sets} WHERE id = ?", (*data.values(), oid))
-    if kind == "bills":
-        sync_future_periods(oid)
+    if kind in SYNC_KIND:
+        sync_future_periods(oid, SYNC_KIND[kind])
     db().commit()
     return jsonify(row(f"SELECT * FROM {table} WHERE id = ?", (oid,)))
 
@@ -840,8 +881,8 @@ def api_delete(kind, oid):
         if kind == "goals":
             db().execute("DELETE FROM goal_events WHERE goal_id = ?", (oid,))
         db().execute(f"DELETE FROM {table} WHERE id = ?", (oid,))
-        if kind == "bills":
-            sync_future_periods(oid)
+        if kind in SYNC_KIND:
+            sync_future_periods(oid, SYNC_KIND[kind])
     db().commit()
     return jsonify(ok=True)
 
