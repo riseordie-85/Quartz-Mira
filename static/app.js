@@ -168,7 +168,7 @@ function barChart(groups, { h = 170, colors = [], fmtTick = fmt0, highlight = -1
   let out = `<svg class="chart" viewBox="0 0 ${W} ${h}" preserveAspectRatio="none" style="aspect-ratio:${W}/${h}">`;
   for (let i = 0; i <= 3; i++) {
     const y = pad.t + ih - (ih * i) / 3;
-    out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y}" y2="${y}" stroke="#222a35" stroke-width="1"/>`;
+    out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y}" y2="${y}" style="stroke:var(--grid)" stroke-width="1"/>`;
     out += `<text x="${pad.l - 8}" y="${y + 4}" text-anchor="end">${fmtTick((nice * i) / 3)}</text>`;
   }
   groups.forEach((g, gi) => {
@@ -201,7 +201,7 @@ function lineChart(series, { h = 200, xLabels = [] } = {}) {
   let out = `<svg class="chart" viewBox="0 0 ${W} ${h}" style="aspect-ratio:${W}/${h}">`;
   for (let i = 0; i <= 3; i++) {
     const yy = pad.t + ih - (ih * i) / 3;
-    out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}" stroke="#222a35"/><text x="${pad.l - 8}" y="${yy + 4}" text-anchor="end">${fmt0((max * i) / 3)}</text>`;
+    out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}" style="stroke:var(--grid)"/><text x="${pad.l - 8}" y="${yy + 4}" text-anchor="end">${fmt0((max * i) / 3)}</text>`;
   }
   xLabels.forEach(([i, t]) => { out += `<text x="${x(i)}" y="${h - 6}" text-anchor="middle">${esc(t)}</text>`; });
   series.forEach((s) => {
@@ -213,10 +213,10 @@ function lineChart(series, { h = 200, xLabels = [] } = {}) {
 }
 function ring(p, color, label, sub) {
   const r = 36, c = 2 * Math.PI * r, off = c * (1 - Math.min(100, p) / 100);
-  return `<svg class="ring" viewBox="0 0 88 88"><circle cx="44" cy="44" r="${r}" fill="none" stroke="#232a35" stroke-width="9"/>
+  return `<svg class="ring" viewBox="0 0 88 88"><circle cx="44" cy="44" r="${r}" fill="none" style="stroke:var(--track)" stroke-width="9"/>
     <circle cx="44" cy="44" r="${r}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${off}" transform="rotate(-90 44 44)"/>
-    <text x="44" y="${sub ? 46 : 50}" text-anchor="middle" fill="#e8edf4" font-size="17" font-weight="750">${label}</text>
-    ${sub ? `<text x="44" y="61" text-anchor="middle" fill="#8c97a8" font-size="10">${sub}</text>` : ''}</svg>`;
+    <text x="44" y="${sub ? 46 : 50}" text-anchor="middle" style="fill:var(--text)" font-size="17" font-weight="750">${label}</text>
+    ${sub ? `<text x="44" y="61" text-anchor="middle" style="fill:var(--muted)" font-size="10">${sub}</text>` : ''}</svg>`;
 }
 function utilColor(u) { return u == null ? '#5d6878' : u <= 10 ? '#5eead4' : u <= 30 ? '#a3e635' : u <= 50 ? '#fbbf24' : '#fb7185'; }
 
@@ -623,8 +623,8 @@ function insightsHTML(txns, hist, a, b) {
       <div class="card">
         <div class="stat-row">
           <div class="stat"><div class="k">Spent</div><div class="v money">${fmt(total)}</div><div class="s">${plural(txns.filter((t) => t.amount > 0).length, 'purchase')}${txns.some((t) => t.amount < 0) ? ` · net of ${fmt(-txns.filter((t) => t.amount < 0).reduce((x, t) => x + t.amount, 0))} back` : ''}</div></div>
-          <div class="stat"><div class="k">Needs</div><div class="v money" style="color:#93c5fd">${fmt(needs)}</div></div>
-          <div class="stat"><div class="k">Wants</div><div class="v money" style="color:#fdba74">${fmt(wants)}</div></div>
+          <div class="stat"><div class="k">Needs</div><div class="v money" style="color:var(--badge-need)">${fmt(needs)}</div></div>
+          <div class="stat"><div class="k">Wants</div><div class="v money" style="color:var(--badge-want)">${fmt(wants)}</div></div>
         </div>
         <div class="split" style="margin-top:14px"><span style="width:${pct(needs, total)}%;background:#60a5fa"></span><span style="width:${pct(wants, total)}%;background:#fb923c"></span></div>
       </div>
@@ -810,8 +810,13 @@ function viewSettings() {
   const billsBy = (n) => st.bills.filter((b) => (b.effective_check ?? b.check_no) === n);
   const groupTotal = (n) => billsBy(n).filter((b) => b.active && !b.schedule?.ended).reduce((a, b) => a + b.amount, 0);
   const cats = st.categories.filter((c) => !c.archived);
+  const tp = themePref();
   return `<div class="grid grid-2e">
     <div class="stack">
+      <div class="card"><h3>Appearance</h3>
+        <div class="seg full">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([k, l]) => `<button class="${tp === k ? 'on' : ''}" onclick="App.setTheme('${k}')">${l}</button>`).join('')}</div>
+        <div class="sub" style="margin-top:8px">Saved on this device. System follows your phone or computer's setting.</div>
+      </div>
       <div class="card"><h3>Paycheck</h3>
         <label class="field"><span>Take-home pay per check</span><div class="prefix"><input class="input" id="sPay" inputmode="decimal" value="${s.paycheck || ''}" placeholder="0.00"></div>
           <small>What actually lands in your accounts. Each check also lets you type the real amount.</small></label>
@@ -1221,11 +1226,11 @@ function goalSheet(id, preset = {}) {
       <label class="field"><span>Goal date (optional)</span><input class="input" type="date" id="gDate" value="${g.target_date || ''}" onchange="App.goalHint()"></label>
     </div>
     <div class="sub" id="gHint" style="margin:-6px 0 14px"></div>
-    <div class="field"><span>Color</span><div class="btn-row" id="gColor">${colors.map((c) => `<button data-c="${c}" class="${g.color === c ? 'on' : ''}" onclick="App.segPick('gColor', this)" style="width:34px;height:34px;border-radius:10px;border:2px solid ${g.color === c ? '#fff' : 'transparent'};background:${c}" aria-label="${c}"></button>`).join('')}</div></div>
+    <div class="field"><span>Color</span><div class="btn-row" id="gColor">${colors.map((c) => `<button data-c="${c}" class="${g.color === c ? 'on' : ''}" onclick="App.segPick('gColor', this)" style="width:34px;height:34px;border-radius:10px;border:2px solid ${g.color === c ? 'var(--text)' : 'transparent'};background:${c}" aria-label="${c}"></button>`).join('')}</div></div>
     <label class="field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="gAct" ${g.active ? 'checked' : ''} style="width:20px;height:20px;accent-color:#8b7cf6"> <span style="font-size:14px;color:var(--text)">Active (include in paychecks)</span></label>
     <div class="btn-row">${id ? `<button class="btn danger" onclick="App.delThing('goals', ${id})">Delete</button>` : ''}<button class="btn primary" style="flex:1" onclick="App.saveGoal(${id || 0})">Save goal</button></div>`);
   goalHint();
-  document.querySelectorAll('#gColor button').forEach((b) => b.addEventListener('click', () => document.querySelectorAll('#gColor button').forEach((x) => (x.style.borderColor = x === b ? '#fff' : 'transparent'))));
+  document.querySelectorAll('#gColor button').forEach((b) => b.addEventListener('click', () => document.querySelectorAll('#gColor button').forEach((x) => (x.style.borderColor = x === b ? 'var(--text)' : 'transparent'))));
 }
 async function saveGoal(id) {
   const body = { name: val('gName').trim(), target: num(val('gTarget')), saved: num(val('gSaved')), per_check: num(val('gPer')), target_date: val('gDate'), start_date: val('gStart'), color: segVal('gColor', 'c') || '#5eead4', active: $('#gAct').checked ? 1 : 0 };
@@ -1281,6 +1286,20 @@ async function importFile(f) {
   await guard(() => api('POST', '/api/import', data)); S.viewPeriod = null; await refresh(); toast('Backup restored');
 }
 
+// ------------------------------------------------------------------ theme (saved per device)
+function themePref() { try { return localStorage.getItem('mira.theme') || 'system'; } catch (_) { return 'system'; } }
+function applyTheme(pref = themePref()) {
+  const light = pref === 'light' || (pref === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = light ? '#f4f5f9' : '#0c0f14';
+}
+function setTheme(pref) {
+  try { localStorage.setItem('mira.theme', pref); } catch (_) {}
+  applyTheme(pref); render();
+}
+applyTheme();
+matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => { if (themePref() === 'system') { applyTheme(); render(); } });
+
 // ------------------------------------------------------------------ boot
 window.App = {
   go, closeSheet, togglePaid, editItem, saveItem, deleteItem, oneOffSheet, saveOneOff, refreshPeriod, incomeSheet, saveIncome, shiftPeriod,
@@ -1288,7 +1307,7 @@ window.App = {
   billSheet, saveBill, segPick, delThing, cardSheet, saveCard, cardEvent, previewExtra, setStrategy, savePlan,
   goalSheet, saveGoal, goalMoney, saveGoalMoney, catSheet, saveCat,
   savePaySettings, clearRaise, billHint, cardHint, goalHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
-  setGlance,
+  setGlance, setTheme,
   setGroupBills: (on) => saveSettings({ group_bills: on }, on ? 'Grouped by type' : 'Showing all bills together'),
   setSpendTab: (t) => { S.spendTab = t; render(); },
   setSpendRange: (r) => { S.spendRange = r; render(); },
