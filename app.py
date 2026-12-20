@@ -98,6 +98,7 @@ DEFAULT_SETTINGS = {
     "pay_day_1": 15,
     "pay_day_2": "last",
     "weekend_shift": "before",
+    "early_days": 0,              # money lands this many days before payday
     "bills_account": "Capital One",
     "spending_account": "Chime",
     "deposit_mode": "auto",       # auto = exact split each check, fixed = same bills deposit every check
@@ -107,7 +108,8 @@ DEFAULT_SETTINGS = {
     "strategy": "avalanche",
     "custom_order": [],
     "setup_done": False,
-    "group_bills": True,          # Paycheck page: group bills by type
+    "group_bills": True,
+    "auto_rule_version": 1,          # Paycheck page: group bills by type
 }
 
 DEFAULT_CATEGORIES = [
@@ -281,7 +283,8 @@ def _shift(dt, mode):
 
 def paydays_in_month(y, m, s):
     days = sorted({_resolve_day(y, m, s["pay_day_1"]), _resolve_day(y, m, s["pay_day_2"])})
-    return [(_shift(date(y, m, d), s["weekend_shift"]), i + 1) for i, d in enumerate(days)]
+    early = timedelta(days=int(s.get("early_days") or 0))   # e.g. early direct deposit
+    return [(_shift(date(y, m, d), s["weekend_shift"]) - early, i + 1) for i, d in enumerate(days)]
 
 
 def _add_months(y, m, n):
@@ -413,7 +416,8 @@ def _due_date(start, end, due_day):
     return None
 
 
-AUTO_LEAD_DAYS = 1   # automatic: pay from the paycheck right before the due date
+AUTO_LEAD_DAYS = 0   # automatic: pay from the latest paycheck on or before the due date (a bill due on payday uses that check)
+AUTO_RULE_VERSION = 2
 
 
 def auto_check(due_day, s):
@@ -539,14 +543,18 @@ def bill_item(b, start, end, chk):
     return None
 
 
-def sync_future_periods(ref_id, kind="bill"):
+def sync_future_periods(ref_id, kind="bill", include_current=False):
     """After a bill, card or goal changes, fix up pay periods that haven't started yet.
 
-    The current period is left alone so nothing already paid gets undone; it has "Pull in new bills".
+    The current period is left alone (unless include_current) so nothing already paid gets undone;
+    it has "Pull in new bills". Paid items are never touched either way.
     """
     table = {"bill": "bill_templates", "card_min": "cards", "goal": "goals"}[kind]
     obj = row(f"SELECT * FROM {table} WHERE id = ?", (ref_id,))
-    for p in rows("SELECT * FROM periods WHERE start_date > ?", (date.today().isoformat(),)):
+    t = date.today().isoformat()
+    sql, args = ("SELECT * FROM periods WHERE end_date >= ?", (t,)) if include_current else \
+                ("SELECT * FROM periods WHERE start_date > ?", (t,))
+    for p in rows(sql, args):
         start, end, chk = parse_date(p["start_date"]), parse_date(p["end_date"]), p["check_no"]
         want = (bill_item(obj, start, end, chk) if kind == "bill"
                 else card_min_item(obj, start, end, chk) if kind == "card_min"
@@ -563,7 +571,8 @@ def sync_future_periods(ref_id, kind="bill"):
                 if not it["paid"]:
                     db().execute("UPDATE period_items SET name=?, amount=?, due_date=?, pay_with=? WHERE id=?",
                                  (name, money(amount), due, pay_with, it["id"]))
-        else:
+        elif p["start_date"] > t:
+            # only upcoming checks get new items; on the current check it may already have been paid elsewhere
             db().execute(
                 "INSERT INTO period_items(period_id, kind, ref_id, name, amount, due_date, pay_with, sort) VALUES (?,?,?,?,?,?,?,?)",
                 (p["id"], kind, ref_id, name, money(amount), due, pay_with, 0))
@@ -777,9 +786,36 @@ def manifest():
     return send_from_directory("static", "manifest.webmanifest", mimetype="application/manifest+json")
 
 
+def realign_periods(old_early, new_early):
+    """Early-deposit setting changed: move every saved pay period's start by the difference so nothing is lost."""
+    s = get_settings()
+    delta = timedelta(days=old_early - new_early)
+    ps = rows("SELECT id, start_date FROM periods ORDER BY start_date " + ("ASC" if delta.days < 0 else "DESC"))
+    for p in ps:
+        new_start = parse_date(p["start_date"]) + delta
+        db().execute("UPDATE periods SET start_date = ? WHERE id = ?", (new_start.isoformat(), p["id"]))
+    for p in rows("SELECT id, start_date FROM periods"):
+        start, end, chk, _n = period_bounds(parse_date(p["start_date"]), s)
+        db().execute("UPDATE periods SET end_date = ? WHERE id = ?", (end.isoformat(), p["id"]))
+
+
+def migrate_auto_rule():
+    """When the Automatic rule changes, move automatic bills and card minimums onto the right checks
+    (current check included, unpaid items only)."""
+    if get_settings().get("auto_rule_version", 1) >= AUTO_RULE_VERSION:
+        return
+    for b in rows("SELECT id FROM bill_templates WHERE check_no = -1"):
+        sync_future_periods(b["id"], "bill", include_current=True)
+    for c in rows("SELECT id FROM cards WHERE check_no = -1"):
+        sync_future_periods(c["id"], "card_min", include_current=True)
+    set_setting("auto_rule_version", AUTO_RULE_VERSION)
+    db().commit()
+
+
 @app.get("/api/state")
 @auth_required
 def api_state():
+    migrate_auto_rule()
     roll_raise_forward()
     s = get_settings()
     return jsonify(
@@ -838,6 +874,7 @@ def deposit_plan(s):
 @auth_required
 def api_settings():
     data = request.get_json(force=True) or {}
+    old = get_settings()
     for k, v in data.items():
         if k in DEFAULT_SETTINGS:
             if k in ("paycheck", "bills_deposit", "buffer", "extra_debt_per_check", "raise_amount"):
@@ -848,6 +885,8 @@ def api_settings():
     # keep the current (not yet started) period's expected income in sync with the paycheck amount
     if any(k in data for k in ("paycheck", "raise_amount", "raise_date")):
         resync_expected_income()
+    if "early_days" in data and int(data["early_days"] or 0) != int(old.get("early_days") or 0):
+        realign_periods(int(old.get("early_days") or 0), int(data["early_days"] or 0))
     if any(k in data for k in ("pay_day_1", "pay_day_2")):
         for b in rows("SELECT id FROM bill_templates WHERE check_no = -1"):
             sync_future_periods(b["id"])

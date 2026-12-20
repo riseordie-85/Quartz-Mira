@@ -449,7 +449,7 @@ function scheduledPayday(paid, n) {
   // the payday as scheduled (e.g. the 10th), found within a few days of when the money actually lands
   const st = S.state.settings;
   const v = [st.pay_day_1, st.pay_day_2].map((x) => ({ x, k: x === 'last' ? 99 : Number(x) })).sort((a, b) => a.k - b.k)[(n || 1) - 1]?.x;
-  for (let off = -3; off <= 3; off++) {
+  for (const off of [0, 1, 2, 3, 4, 5, 6, 7, -1, -2, -3]) {
     const d = pd(paid); d.setDate(d.getDate() + off);
     const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
     if ((v === 'last' && d.getDate() === last) || Number(v) === d.getDate()) return d;
@@ -462,7 +462,7 @@ function checkHeader(p) {
   const paid = pd(per.start_date);
   const moved = iso(sched) !== per.start_date;
   const title = `${MONTHS_LONG[sched.getMonth()]} ${checkLabel(per.check_no)}`;
-  const paidLine = `Paid ${DOW[paid.getDay()]}, ${fdate(per.start_date)}${moved ? ` <span class="faint">(the ${ordinal(sched.getDate())} is a ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][sched.getDay()]})</span>` : ''}`;
+  const paidLine = `Lands ${DOW[paid.getDay()]}, ${fdate(per.start_date)}${moved ? ` <span class="faint">· payday is ${DOW[sched.getDay()]} the ${ordinal(sched.getDate())}</span>` : ''}`;
   const nxt = pd(p.next_date);
   return `<div class="t">${esc(title)}${p.is_current ? ' <span class="badge accent" style="vertical-align:middle">Current</span>' : ''}</div>
     <div class="s">${paidLine}</div>
@@ -822,6 +822,9 @@ function viewSettings() {
           <option value="before" ${s.weekend_shift === 'before' ? 'selected' : ''}>Paid the Friday before</option>
           <option value="after" ${s.weekend_shift === 'after' ? 'selected' : ''}>Paid the Monday after</option>
           <option value="none" ${s.weekend_shift === 'none' ? 'selected' : ''}>Paid on the day anyway</option></select></label>
+        <label class="field"><span>Money shows up</span><select class="input" id="sEarly">
+          ${[0, 1, 2, 3].map((n) => `<option value="${n}" ${Number(s.early_days || 0) === n ? 'selected' : ''}>${n === 0 ? 'On payday' : `${plural(n, 'day')} early`}</option>`).join('')}</select>
+          <small>For early direct deposit. Each check starts the day the money actually lands.</small></label>
         <hr class="sep">
         <div class="field"><span>Upcoming raise</span><small>Enter your new take-home and the payday it starts. Every check from then on uses it, so you can plan ahead. On that day it becomes your regular paycheck.</small></div>
         <div class="field-row">
@@ -1028,7 +1031,7 @@ function billSheet(id, preset = {}) {
       <label class="field"><span>Due day of month</span><input class="input" id="bDue" type="number" min="1" max="31" value="${b.due_day ?? ''}" placeholder="1–31" oninput="App.billHint()"></label>
     </div>
     <label class="field"><span>Paid from which check?</span><select class="input" id="bChk" onchange="App.billHint()">
-      <option value="-1" ${b.check_no === -1 ? 'selected' : ''}>Automatic (check before it's due)</option>
+      <option value="-1" ${b.check_no === -1 ? 'selected' : ''}>Automatic (by due date)</option>
       <option value="0" ${b.check_no === 0 ? 'selected' : ''}>Every check</option>
       <option value="1" ${b.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
       <option value="2" ${b.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select>
@@ -1046,7 +1049,7 @@ function billSheet(id, preset = {}) {
 function autoCheck(due) {
   const s = S.state.settings;
   const days = [s.pay_day_1, s.pay_day_2].map((v) => (v === 'last' ? 30 : Number(v))).sort((a, b) => a - b);
-  const t = Number(due) - 1;
+  const t = Number(due);
   return t >= days[1] ? 2 : t >= days[0] ? 1 : 2;
 }
 function goalHint() {
@@ -1065,20 +1068,27 @@ function goalHint() {
   bits.push('This amount is added to every paycheck automatically.');
   h.innerHTML = bits.join(' ');
 }
+function autoPhrase(due) {
+  // "paid from the 25th check before it" / "paid on payday from the 25th check"
+  const k = autoCheck(due); const st = S.state.settings;
+  const days = [st.pay_day_1, st.pay_day_2].map((v) => (v === 'last' ? 30 : Number(v))).sort((a, b) => a - b);
+  const hl = `<b style="color:var(--accent-2)">${esc(checkLabel(k))}</b>`;
+  return days[k - 1] === Number(due) ? `that's payday, so it comes out of the ${hl}` : `paid from the ${hl} before it`;
+}
 function cardHint() {
   const h = $('#cHint'); if (!h) return;
   const mode = Number(val('cChk'));
   const dues = [Number(val('cDue')), Number(val('cDue2'))].filter((d) => d >= 1 && d <= 31);
   const hl = (t) => `<b style="color:var(--accent-2)">${esc(t)}</b>`;
-  if (!dues.length) { h.innerHTML = mode === -1 ? 'Enter the due day and the minimum comes out of the paycheck right before it.' : 'The minimum always comes out of this check.'; return; }
+  if (!dues.length) { h.innerHTML = mode === -1 ? 'Enter the due day and the minimum comes out of the latest paycheck on or before it.' : 'The minimum always comes out of this check.'; return; }
   if (dues.length === 2) {
     h.innerHTML = mode === -1
-      ? `Due the ${ordinal(dues[0])} → paid from the ${hl(checkLabel(autoCheck(dues[0])))} before it. Due the ${ordinal(dues[1])} → paid from the ${hl(checkLabel(autoCheck(dues[1])))} before it.`
+      ? `Due the ${ordinal(dues[0])} → ${autoPhrase(dues[0])}. Due the ${ordinal(dues[1])} → ${autoPhrase(dues[1])}.`
       : `Both minimums (the ${ordinal(dues[0])} and ${ordinal(dues[1])}) come out of this check.`;
     return;
   }
   h.innerHTML = mode === -1
-    ? `Due the ${ordinal(dues[0])} → paid from the ${hl(checkLabel(autoCheck(dues[0])))} before it.`
+    ? `Due the ${ordinal(dues[0])} → ${autoPhrase(dues[0])}.`
     : 'The minimum always comes out of this check.';
 }
 function billHint() {
@@ -1086,8 +1096,8 @@ function billHint() {
   const mode = Number(val('bChk')); const due = Number(val('bDue'));
   if (mode === -1) {
     h.innerHTML = due >= 1 && due <= 31
-      ? `Due the ${ordinal(due)} → paid from the <b style="color:var(--accent-2)">${esc(checkLabel(autoCheck(due)))}</b> before it.`
-      : 'Enter a due day and it comes out of the paycheck right before it.';
+      ? `Due the ${ordinal(due)} → ${autoPhrase(due)}.`
+      : 'Enter a due day and it comes out of the latest paycheck on or before it.';
   } else if (mode === 0) h.innerHTML = 'Comes out of both paychecks. The amount is per check.';
   else h.innerHTML = 'Always paid from this check.';
 }
@@ -1126,7 +1136,7 @@ async function cardSheet(id) {
       <label class="field"><span>2nd due day (optional)</span><input class="input" id="cDue2" type="number" min="1" max="31" value="${c.due_day_2 ?? ''}" placeholder="If due twice a month" oninput="App.cardHint()"></label>
     </div>
     <label class="field"><span>Minimum paid from</span><select class="input" id="cChk" onchange="App.cardHint()">
-      <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic (check before it's due)</option>
+      <option value="-1" ${c.check_no === -1 ? 'selected' : ''}>Automatic (by due date)</option>
       <option value="1" ${c.check_no === 1 ? 'selected' : ''}>${esc(checkLabel(1))}</option>
       <option value="2" ${c.check_no === 2 ? 'selected' : ''}>${esc(checkLabel(2))}</option></select></label>
     <div class="sub" id="cHint" style="margin:-6px 0 14px"></div>
@@ -1240,7 +1250,7 @@ async function saveCat(id) {
 // settings actions
 async function saveSettings(body, msg = 'Saved') { await guard(() => api('PUT', '/api/settings', body)); await refresh(); toast(msg); }
 function clearRaise() { saveSettings({ raise_amount: 0, raise_date: '' }, 'Raise cleared'); }
-function savePaySettings() { saveSettings({ raise_amount: num(val('sRaise')), raise_date: val('sRaiseDate'), paycheck: num(val('sPay')), pay_day_1: val('sD1') === 'last' ? 'last' : Number(val('sD1')), pay_day_2: val('sD2') === 'last' ? 'last' : Number(val('sD2')), weekend_shift: val('sWk') }, 'Paycheck saved'); }
+function savePaySettings() { saveSettings({ raise_amount: num(val('sRaise')), raise_date: val('sRaiseDate'), paycheck: num(val('sPay')), pay_day_1: val('sD1') === 'last' ? 'last' : Number(val('sD1')), pay_day_2: val('sD2') === 'last' ? 'last' : Number(val('sD2')), weekend_shift: val('sWk'), early_days: Number(val('sEarly')) }, 'Paycheck saved'); }
 function saveAccounts() { saveSettings({ bills_account: val('sBA').trim() || 'Bills', spending_account: val('sSA').trim() || 'Spending', bills_deposit: num(val('sFix')), buffer: num(val('sBuf')) }); }
 function swapAccounts() { const s = S.state.settings; saveSettings({ bills_account: s.spending_account, spending_account: s.bills_account }, 'Swapped'); }
 function setDepositMode(m) { saveSettings({ deposit_mode: m, ...(m === 'fixed' && !S.state.settings.bills_deposit ? { bills_deposit: S.state.deposit.recommended_fixed } : {}) }); }
