@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS bill_templates (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0,
   check_no INTEGER NOT NULL DEFAULT 1, due_day INTEGER, pay_with TEXT NOT NULL DEFAULT 'bank',
   active INTEGER NOT NULL DEFAULT 1, notes TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0,
-  start_date TEXT, end_date TEXT);
+  start_date TEXT, end_date TEXT, bill_type TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, balance REAL NOT NULL DEFAULT 0, apr REAL NOT NULL DEFAULT 0,
   min_payment REAL NOT NULL DEFAULT 0, credit_limit REAL NOT NULL DEFAULT 0, due_day INTEGER,
@@ -107,6 +107,7 @@ DEFAULT_SETTINGS = {
     "strategy": "avalanche",
     "custom_order": [],
     "setup_done": False,
+    "group_bills": True,          # Paycheck page: group bills by type
 }
 
 DEFAULT_CATEGORIES = [
@@ -149,6 +150,8 @@ def init_db():
     for col in ("start_date", "end_date"):
         if col not in cols:
             conn.execute(f"ALTER TABLE bill_templates ADD COLUMN {col} TEXT")
+    if "bill_type" not in cols:
+        conn.execute("ALTER TABLE bill_templates ADD COLUMN bill_type TEXT NOT NULL DEFAULT ''")
     if "due_day_2" not in {r[1] for r in conn.execute("PRAGMA table_info(cards)")}:
         conn.execute("ALTER TABLE cards ADD COLUMN due_day_2 INTEGER")
     if "start_date" not in {r[1] for r in conn.execute("PRAGMA table_info(goals)")}:
@@ -641,9 +644,10 @@ def remove_orphans():
 def period_payload(p, nxt):
     remove_orphans()
     s = get_settings()
-    items = rows("SELECT * FROM period_items WHERE period_id = ? ORDER BY "
-                 "CASE kind WHEN 'bill' THEN 0 WHEN 'oneoff' THEN 1 WHEN 'card_min' THEN 2 "
-                 "WHEN 'card_extra' THEN 3 ELSE 4 END, COALESCE(due_date,'9999'), sort, id", (p["id"],))
+    items = rows("SELECT i.*, COALESCE(b.bill_type, '') AS bill_type FROM period_items i "
+                 "LEFT JOIN bill_templates b ON i.kind = 'bill' AND b.id = i.ref_id WHERE i.period_id = ? ORDER BY "
+                 "CASE i.kind WHEN 'bill' THEN 0 WHEN 'oneoff' THEN 1 WHEN 'card_min' THEN 2 "
+                 "WHEN 'card_extra' THEN 3 ELSE 4 END, COALESCE(i.due_date,'9999'), i.sort, i.id", (p["id"],))
     income = money(p["income_actual"] if p["income_actual"] is not None else p["income_expected"])
     planned = money(sum(i["amount"] for i in items))
     paid = money(sum(i["amount"] for i in items if i["paid"]))
@@ -783,9 +787,18 @@ def api_state():
         cards=[{**c, "effective_check": effective_check(c, s), "due_checks": card_due_checks(c, s)} for c in rows("SELECT * FROM cards ORDER BY active DESC, sort, id")],
         goals=rows("SELECT * FROM goals ORDER BY active DESC, sort, id"),
         deposit=deposit_plan(s),
+        bill_types=bill_type_order(),
         today=date.today().isoformat(),
         auth=bool(APP_PASSWORD),
     )
+
+
+def bill_type_order():
+    """Bill types, biggest monthly total first, so the Paycheck page sections stay in the same order every check."""
+    tot = {}
+    for b in rows("SELECT bill_type, amount, check_no FROM bill_templates WHERE bill_type != ''"):
+        tot[b["bill_type"]] = tot.get(b["bill_type"], 0) + b["amount"] * (2 if b["check_no"] == 0 else 1)
+    return [k for k, _ in sorted(tot.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
 
 
 def deposit_plan(s):
@@ -847,6 +860,7 @@ TABLES = {
     "categories": ("categories", {"name": str, "color": str, "kind": str, "sort": int, "archived": int}),
     "bills": ("bill_templates", {"name": str, "amount": money, "check_no": int, "due_day": int,  # check_no -1 = automatic
                                  "pay_with": str, "active": int, "notes": str, "sort": int,
+                                 "bill_type": lambda v: str(v).strip()[:40],
                                  "start_date": lambda v: parse_date(v).isoformat(),
                                  "end_date": lambda v: parse_date(v).isoformat()}),
     "cards": ("cards", {"name": str, "balance": money, "apr": float, "min_payment": money,

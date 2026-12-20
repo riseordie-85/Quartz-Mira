@@ -470,8 +470,15 @@ function checkHeader(p) {
 function viewCheck() {
   const p = S.viewPeriod;
   const per = p.period;
+  const grouped = S.state.settings.group_bills !== false;
+  const bills = p.items.filter((i) => i.kind === 'bill');
+  const billGroups = grouped
+    ? [...S.state.bill_types.map((t) => [t, bills.filter((i) => i.bill_type === t)]),
+       [S.state.bill_types.length ? 'Other bills' : 'Bills', bills.filter((i) => !i.bill_type || !S.state.bill_types.includes(i.bill_type))],
+       ['One-time bills', p.items.filter((i) => i.kind === 'oneoff')]]
+    : [['Bills', p.items.filter((i) => i.kind === 'bill' || i.kind === 'oneoff')]];
   const groups = [
-    ['Bills', p.items.filter((i) => i.kind === 'bill' || i.kind === 'oneoff')],
+    ...billGroups,
     ['Card payments', p.items.filter((i) => i.kind.startsWith('card'))],
     ['Savings', p.items.filter((i) => i.kind === 'goal')],
   ];
@@ -490,6 +497,10 @@ function viewCheck() {
             <div class="grow"><div class="title">Paycheck${per.income_actual == null && S.state.settings.raise_date && S.state.settings.raise_amount > 0 && per.end_date >= S.state.settings.raise_date ? ' <span class="badge goal">With raise</span>' : ''}</div><div class="desc">${per.income_actual != null ? 'Actual amount' : 'Expected — tap to enter the real amount'}</div></div>
             <div class="amt money good" style="font-size:18px">${fmt(p.income)}</div>
           </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:2px 2px -2px">
+          <span class="sub">Show bills</span>
+          <div class="seg"><button class="${grouped ? 'on' : ''}" onclick="App.setGroupBills(true)">By type</button><button class="${grouped ? '' : 'on'}" onclick="App.setGroupBills(false)">All together</button></div>
         </div>
         ${groups.map(([name, items]) => items.length ? `<div class="card">
           <h3>${name} <span class="money" style="text-transform:none;letter-spacing:0;color:var(--text)">${fmt(sum(items))}</span></h3>
@@ -854,7 +865,7 @@ function viewSettings() {
         <div class="sub" style="margin:-4px 0 8px">Pick which paycheck covers each bill. New pay periods pick these up automatically.</div>
         ${[0, 1, 2].filter((n) => n !== 0 || billsBy(0).length).map((n) => `<div class="day-head"><span>${n === 0 ? 'Every check' : esc(checkLabel(n))}</span><span class="money">${fmt(groupTotal(n))}</span></div>
           ${billsBy(n).length ? billsBy(n).map((b) => `<div class="row tap" onclick="App.billSheet(${b.id})" style="${b.active && !b.schedule?.ended ? '' : 'opacity:.5'}">
-            <div class="grow"><div class="title">${esc(b.name)}${b.check_no === -1 ? ' <span class="badge">Auto</span>' : ''}</div><div class="desc">${b.check_no === 0 ? 'Paid from both checks' : b.due_day ? `Due the ${ordinal(b.due_day)}` : 'No due day'}${b.pay_with !== 'bank' ? ` · <span class="badge card">on ${esc(methodLabel(b.pay_with))}</span>` : ''}${b.active ? '' : ' · paused'}</div>${billWindow(b)}</div>
+            <div class="grow"><div class="title">${esc(b.name)}${b.bill_type ? ` <span class="badge accent">${esc(b.bill_type)}</span>` : ''}${b.check_no === -1 ? ' <span class="badge">Auto</span>' : ''}</div><div class="desc">${b.check_no === 0 ? 'Paid from both checks' : b.due_day ? `Due the ${ordinal(b.due_day)}` : 'No due day'}${b.pay_with !== 'bank' ? ` · <span class="badge card">on ${esc(methodLabel(b.pay_with))}</span>` : ''}${b.active ? '' : ' · paused'}</div>${billWindow(b)}</div>
             <div class="amt money">${fmt(b.amount)}</div></div>`).join('') : `<div class="empty" style="padding:12px">No bills on this check.</div>`}`).join('')}
       </div>
 
@@ -1004,7 +1015,11 @@ async function shiftPeriod(d) { S.viewPeriod = await guard(() => GET(`/api/perio
 function billSheet(id, preset = {}) {
   const b = id ? S.state.bills.find((x) => x.id === id) : { name: '', amount: '', check_no: -1, due_day: '', pay_with: 'bank', active: 1, ...preset };
   openSheet(id ? 'Edit bill' : 'New bill', `
-    <label class="field"><span>Name</span><input class="input" id="bName" value="${esc(b.name)}" placeholder="Rent" autofocus></label>
+    <div class="field-row">
+      <label class="field"><span>Name</span><input class="input" id="bName" value="${esc(b.name)}" placeholder="Rent" autofocus></label>
+      <label class="field"><span>Type</span><input class="input" id="bType" list="billTypes" value="${esc(b.bill_type || '')}" placeholder="Essentials" autocomplete="off"></label>
+    </div>
+    <datalist id="billTypes">${[...new Set([...S.state.bill_types, 'Essentials', 'Subscriptions', 'Family', 'Loans', 'Utilities', 'Insurance'])].map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
     <div class="field-row">
       <label class="field"><span>Amount</span><div class="prefix"><input class="input" id="bAmt" inputmode="decimal" value="${b.amount}"></div></label>
       <label class="field"><span>Due day of month</span><input class="input" id="bDue" type="number" min="1" max="31" value="${b.due_day ?? ''}" placeholder="1–31" oninput="App.billHint()"></label>
@@ -1076,7 +1091,7 @@ function billHint() {
 function segPick(gid, btn) { document.querySelectorAll(`#${gid} button`).forEach((b) => b.classList.toggle('on', b === btn)); }
 const segVal = (gid, attr = 'n') => $(`#${gid} button.on`)?.dataset[attr];
 async function saveBill(id) {
-  const body = { name: val('bName').trim(), amount: num(val('bAmt')), due_day: val('bDue'), check_no: Number(val('bChk')), pay_with: val('bPay'), active: $('#bAct').checked ? 1 : 0, start_date: val('bStart'), end_date: val('bEnd') };
+  const body = { name: val('bName').trim(), amount: num(val('bAmt')), due_day: val('bDue'), check_no: Number(val('bChk')), pay_with: val('bPay'), active: $('#bAct').checked ? 1 : 0, start_date: val('bStart'), end_date: val('bEnd'), bill_type: val('bType').trim() };
   if (!body.name) return toast('Give it a name');
   if (body.check_no === -1 && !body.due_day) return toast('Automatic needs a due day — add one or pick a check');
   if (body.start_date && body.end_date && body.end_date < body.start_date) return toast('The end date is before the start date');
@@ -1243,6 +1258,7 @@ window.App = {
   goalSheet, saveGoal, goalMoney, saveGoalMoney, catSheet, saveCat,
   savePaySettings, clearRaise, billHint, cardHint, goalHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
   setGlance,
+  setGroupBills: (on) => saveSettings({ group_bills: on }, on ? 'Grouped by type' : 'Showing all bills together'),
   setSpendTab: (t) => { S.spendTab = t; render(); },
   setSpendRange: (r) => { S.spendRange = r; render(); },
   setCat: (c) => { S.catFilter = c; render(); },
