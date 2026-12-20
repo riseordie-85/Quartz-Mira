@@ -625,12 +625,14 @@ def get_or_create_period(d):
     return p, nxt
 
 
-def spending_between(a, b):
+def spending_between(a, b, with_bank=False):
     r = row("SELECT COALESCE(SUM(amount),0) AS t, "
             "COALESCE(SUM(CASE WHEN kind='want' THEN amount ELSE 0 END),0) AS w, "
-            "COALESCE(SUM(CASE WHEN method LIKE 'card:%' THEN amount ELSE 0 END),0) AS c "
+            "COALESCE(SUM(CASE WHEN method LIKE 'card:%' THEN amount ELSE 0 END),0) AS c, "
+            "COALESCE(SUM(CASE WHEN method = 'bank' THEN amount ELSE 0 END),0) AS bk "
             "FROM transactions WHERE date BETWEEN ? AND ?", (a, b))
-    return money(r["t"]), money(r["w"]), money(r["c"])
+    out = (money(r["t"]), money(r["w"]), money(r["c"]))
+    return out + (money(r["bk"]),) if with_bank else out
 
 
 def remove_orphans():
@@ -651,7 +653,7 @@ def period_payload(p, nxt):
     income = money(p["income_actual"] if p["income_actual"] is not None else p["income_expected"])
     planned = money(sum(i["amount"] for i in items))
     paid = money(sum(i["amount"] for i in items if i["paid"]))
-    spent, wants, on_cards = spending_between(p["start_date"], p["end_date"])
+    spent, wants, on_cards, from_bills = spending_between(p["start_date"], p["end_date"], with_bank=True)
     if s["deposit_mode"] == "fixed" and money(s["bills_deposit"]) > 0:
         to_bills = money(s["bills_deposit"])
     else:
@@ -678,6 +680,7 @@ def period_payload(p, nxt):
         "spent": spent,
         "wants": wants,
         "on_cards": on_cards,
+        "from_bills": from_bills,      # spending paid from the bills account (move it back from spending)
         "to_bills": to_bills,
         "to_spending": to_spending,
         "bills_cushion": money(to_bills - planned),
@@ -1318,7 +1321,7 @@ def api_export_csv():
     lines = ["date,amount,category,need_or_want,paid_with,note"]
     for t in rows("SELECT * FROM transactions ORDER BY date, id"):
         cid = _card_id_from(t["method"])
-        method = cards.get(cid, "card") if cid else s["spending_account"]
+        method = cards.get(cid, "card") if cid else s["bills_account"] if t["method"] == "bank" else s["spending_account"]
         note = '"' + (t["note"] or "").replace('"', '""') + '"'
         lines.append(f'{t["date"]},{t["amount"]:.2f},"{cats.get(t["category_id"], "")}",{t["kind"]},"{method}",{note}')
     resp = app.response_class("\n".join(lines) + "\n", mimetype="text/csv")

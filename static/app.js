@@ -237,7 +237,7 @@ function txnRow(t) {
   return `<div class="row tap" onclick="App.editTxn(${t.id})">
     <div class="cat-ic" style="background:${color}22;color:${color}">${esc(initials(c?.name || 'Other'))}</div>
     <div class="grow"><div class="title">${esc(t.note || c?.name || 'Spending')}</div>
-      <div class="desc">${t.note ? esc(c?.name || 'Uncategorized') + ' · ' : ''}<span class="badge ${t.kind}">${t.kind}</span>${t.method !== 'spending' ? ` <span class="badge card">${esc(methodLabel(t.method))}</span>` : ''}</div></div>
+      <div class="desc">${t.note ? esc(c?.name || 'Uncategorized') + ' · ' : ''}<span class="badge ${t.kind}">${t.kind}</span>${t.method === 'bank' ? ` <span class="badge">${esc(acctBills())}</span>` : t.method !== 'spending' ? ` <span class="badge card">${esc(methodLabel(t.method))}</span>` : ''}</div></div>
     <div class="amt money">${fmt(t.amount)}</div></div>`;
 }
 function groupByDay(txns) {
@@ -291,6 +291,7 @@ function viewHome() {
         <div class="chips">
           <div class="stat"><div class="k">Safe per day</div><div class="v money">${fmt(p.per_day)}</div><div class="s">until ${fdate(p.next_date)}</div></div>
           <div class="stat"><div class="k">Spent this check</div><div class="v money">${fmt(p.spent)}</div><div class="s">${fmt(p.wants)} on wants</div></div>
+          ${p.from_bills > 0 ? `<div class="stat"><div class="k">From ${esc(acctBills())}</div><div class="v money warn">${fmt(p.from_bills)}</div><div class="s">move it back from ${esc(acctSpend())}</div></div>` : ''}
           ${p.on_cards > 0 ? `<div class="stat"><div class="k">Put on cards</div><div class="v money warn">${fmt(p.on_cards)}</div><div class="s">already set aside — pay it off</div></div>` : ''}
         </div>
       </div>
@@ -524,6 +525,7 @@ function viewCheck() {
           <div class="kv"><span>Spent from free money</span><b class="money">−${fmt(p.spent)}</b></div>
           <div class="kv" style="font-size:16px"><span><b>Free money left</b></span><b class="money ${p.free_left < 0 ? 'bad' : 'good'}">${fmt(p.free_left)}</b></div>
         </div>
+        ${p.from_bills > 0 ? `<div class="callout warn">${ic('bank')}<div>You spent <b>${fmt(p.from_bills)}</b> from ${esc(acctBills())} this check. That money was set aside for bills, so it's counted against your free money. Move <b>${fmt(p.from_bills)}</b> from ${esc(acctSpend())} back to ${esc(acctBills())} to keep the bills covered.</div></div>` : ''}
         ${p.on_cards > 0 ? `<div class="callout warn">${ic('info')}<div>You put <b>${fmt(p.on_cards)}</b> on cards this check. It's already counted against your free money, so pay that much to the cards (from ${esc(acctSpend())}) and the balances won't creep up.</div></div>` : ''}
       </div>
     </div>`;
@@ -910,6 +912,7 @@ function quickAdd(t) {
     <div class="field-row">
       <label class="field"><span>Paid with</span><select class="input" id="qMethod">
         <option value="spending">${esc(acctSpend())}</option>
+        <option value="bank" ${Q.method === 'bank' ? 'selected' : ''}>${esc(acctBills())}</option>
         ${cards.map((c) => `<option value="card:${c.id}" ${Q.method === 'card:' + c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
       <label class="field"><span>Date</span><input class="input" type="date" id="qDate" value="${Q.date}"></label>
     </div>
