@@ -251,7 +251,7 @@ function accountsBlock(p) {
   const total = Math.max(1, p.to_bills + Math.max(0, p.to_spending));
   return `<div class="stack" style="gap:10px">
     <div class="split"><span style="width:${pct(p.to_bills, total)}%;background:#60a5fa"></span><span style="width:${pct(Math.max(0, p.to_spending), total)}%;background:var(--accent)"></span></div>
-    <div class="acct"><div class="sw" style="background:rgba(96,165,250,.14);color:#93c5fd">${ic('bank')}</div>
+    <div class="acct"><div class="sw" style="background:rgba(96,165,250,.14);color:var(--badge-need)">${ic('bank')}</div>
       <div><div class="n">${esc(acctBills())}</div><div class="sub">Bills, card payments, savings</div></div>
       <div class="r"><div class="v money">${fmt(p.to_bills)}</div><div class="sub">${fixed ? 'fixed deposit' : 'deposit'}</div></div></div>
     <div class="acct"><div class="sw" style="background:rgba(139,124,246,.16);color:var(--accent-2)">${ic('wallet')}</div>
