@@ -624,7 +624,16 @@ def spending_between(a, b):
     return money(r["t"]), money(r["w"]), money(r["c"])
 
 
+def remove_orphans():
+    """Drop unpaid paycheck items whose bill, card or goal has been deleted (any pay period, the current one included)."""
+    for kind, table in (("bill", "bill_templates"), ("card_min", "cards"), ("card_extra", "cards"), ("goal", "goals")):
+        db().execute(f"DELETE FROM period_items WHERE kind = ? AND paid = 0 AND ref_id IS NOT NULL "
+                     f"AND ref_id NOT IN (SELECT id FROM {table})", (kind,))
+    db().commit()
+
+
 def period_payload(p, nxt):
+    remove_orphans()
     s = get_settings()
     items = rows("SELECT * FROM period_items WHERE period_id = ? ORDER BY "
                  "CASE kind WHEN 'bill' THEN 0 WHEN 'oneoff' THEN 1 WHEN 'card_min' THEN 2 "
