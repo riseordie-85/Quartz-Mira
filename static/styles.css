@@ -161,7 +161,7 @@ svg.i { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-widt
 .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: 10px; }
 
 /* ---------- lists ---------- */
-.list { display: grid; }
+.list { display: grid; grid-template-columns: minmax(0, 1fr); }
 .row {
   display: flex; align-items: center; gap: 12px; padding: 12px 2px; border-bottom: 1px solid var(--line-soft);
   min-height: 56px;
@@ -256,6 +256,7 @@ textarea.input { height: auto; min-height: 80px; padding: 12px 14px; resize: ver
 
 .pills { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
 .pills::-webkit-scrollbar { display: none; }
+.pills.wrap { flex-wrap: wrap; overflow: visible; }
 .pill { flex: none; padding: 7px 13px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; font-weight: 600; color: var(--muted); }
 .pill.on { color: var(--text); border-color: var(--accent); background: rgba(139,124,246,.12); }
 

@@ -237,8 +237,8 @@ function txnRow(t) {
   return `<div class="row tap" onclick="App.editTxn(${t.id})">
     <div class="cat-ic" style="background:${color}22;color:${color}">${esc(initials(c?.name || 'Other'))}</div>
     <div class="grow"><div class="title">${esc(t.note || c?.name || 'Spending')}</div>
-      <div class="desc">${t.note ? esc(c?.name || 'Uncategorized') + ' · ' : ''}<span class="badge ${t.kind}">${t.kind}</span>${t.method === 'bank' ? ` <span class="badge">${esc(acctBills())}</span>` : t.method !== 'spending' ? ` <span class="badge card">${esc(methodLabel(t.method))}</span>` : ''}</div></div>
-    <div class="amt money">${fmt(t.amount)}</div></div>`;
+      <div class="desc">${t.note ? esc(c?.name || 'Uncategorized') + ' · ' : ''}${t.amount < 0 ? '<span class="badge goal">money back</span> ' : ''}<span class="badge ${t.kind}">${t.kind}</span>${t.method === 'bank' ? ` <span class="badge">${esc(acctBills())}</span>` : t.method !== 'spending' ? ` <span class="badge card">${esc(methodLabel(t.method))}</span>` : ''}</div></div>
+    <div class="amt money ${t.amount < 0 ? 'good' : ''}">${t.amount < 0 ? '+' + fmt(-t.amount) : fmt(t.amount)}</div></div>`;
 }
 function groupByDay(txns) {
   const g = {};
@@ -397,7 +397,7 @@ function viewGlance() {
         <label class="field" style="margin-bottom:8px"><span>From</span><input class="input" type="month" id="gFrom" value="${r.from}" onchange="App.setGlance(this.value || '${r.from}', document.getElementById('gTo').value || '${r.to}')"></label>
         <label class="field" style="margin-bottom:8px"><span>To</span><input class="input" type="month" id="gTo" value="${r.to}" onchange="App.setGlance(document.getElementById('gFrom').value || '${r.from}', this.value || '${r.to}')"></label>
       </div>
-      <div class="pills">${presets.map(([l, a, b]) => `<button class="pill ${r.from === a && r.to === b ? 'on' : ''}" onclick="App.setGlance('${a}', '${b}')">${l}</button>`).join('')}</div>
+      <div class="pills wrap">${presets.map(([l, a, b]) => `<button class="pill ${r.from === a && r.to === b ? 'on' : ''}" onclick="App.setGlance('${a}', '${b}')">${l}</button>`).join('')}</div>
     </div>
     <div id="glance"><div class="card"><div class="empty">Adding it up…</div></div></div>`;
 }
@@ -549,17 +549,18 @@ function spendLog() {
   after(async () => {
     const [a, b] = rangeDates(S.spendRange);
     let txns = await GET(`/api/transactions?from=${a}&to=${b}`);
-    if (S.catFilter) txns = txns.filter((t) => t.category_id === S.catFilter);
+    if (S.catFilter === 'none') txns = txns.filter((t) => !t.category_id || !catById(t.category_id));
+    else if (S.catFilter) txns = txns.filter((t) => t.category_id === S.catFilter);
     S._txns = txns;
     const total = txns.reduce((x, t) => x + t.amount, 0), wants = txns.filter((t) => t.kind === 'want').reduce((x, t) => x + t.amount, 0);
-    $('#logSum').innerHTML = `<b class="money" style="font-size:22px">${fmt(total)}</b> <span class="muted">· ${plural(txns.length, 'purchase')} · ${fmt(wants)} wants</span>`;
+    $('#logSum').innerHTML = `<b class="money" style="font-size:22px">${fmt(total)}</b> <span class="muted">· ${plural(txns.filter((t) => t.amount > 0).length, 'purchase')}${txns.some((t) => t.amount < 0) ? ` · ${fmt(-txns.filter((t) => t.amount < 0).reduce((x, t) => x + t.amount, 0))} back` : ''} · ${fmt(wants)} wants</span>`;
     $('#logList').innerHTML = txns.length ? groupByDay(txns).map((d) => `<div class="day-head"><span>${fdate(d.date, { dow: true })}</span><span class="money">${fmt(d.total)}</span></div>${d.items.map(txnRow).join('')}`).join('')
       : `<div class="empty">Nothing logged in this range.</div>`;
   });
   const cats = S.state.categories.filter((c) => !c.archived);
   return `<div class="card">
-    <div class="pills" style="margin-bottom:10px">${ranges.map(([k, l]) => `<button class="pill ${S.spendRange === k ? 'on' : ''}" onclick="App.setSpendRange('${k}')">${l}</button>`).join('')}</div>
-    <div class="pills" style="margin-bottom:12px"><button class="pill ${!S.catFilter ? 'on' : ''}" onclick="App.setCat(null)">All categories</button>${cats.map((c) => `<button class="pill ${S.catFilter === c.id ? 'on' : ''}" onclick="App.setCat(${c.id})"><span class="dot" style="display:inline-block;background:${c.color};width:8px;height:8px;margin-right:6px"></span>${esc(c.name)}</button>`).join('')}</div>
+    <div class="pills wrap" style="margin-bottom:10px">${ranges.map(([k, l]) => `<button class="pill ${S.spendRange === k ? 'on' : ''}" onclick="App.setSpendRange('${k}')">${l}</button>`).join('')}</div>
+    <div class="pills wrap" style="margin-bottom:12px"><button class="pill ${!S.catFilter ? 'on' : ''}" onclick="App.setCat(null)">All categories</button>${cats.map((c) => `<button class="pill ${S.catFilter === c.id ? 'on' : ''}" onclick="App.setCat(${c.id})"><span class="dot" style="display:inline-block;background:${c.color};width:8px;height:8px;margin-right:6px"></span>${esc(c.name)}</button>`).join('')}<button class="pill ${S.catFilter === 'none' ? 'on' : ''}" onclick="App.setCat('none')"><span class="dot" style="display:inline-block;background:#94a3b8;width:8px;height:8px;margin-right:6px"></span>Uncategorized</button></div>
     <div id="logSum" style="margin:4px 2px 2px">&nbsp;</div>
     <div class="list" id="logList"><div class="empty">Loading…</div></div>
   </div>`;
@@ -572,7 +573,7 @@ function spendInsights() {
     const el = $('#insights'); if (!el) return;
     el.innerHTML = insightsHTML(txns, hist, a, b);
   });
-  return `<div class="pills" style="margin-bottom:12px">${ranges.map(([k, l]) => `<button class="pill ${S.insightRange === k ? 'on' : ''}" onclick="App.setInsightRange('${k}')">${l}</button>`).join('')}</div>
+  return `<div class="pills wrap" style="margin-bottom:12px">${ranges.map(([k, l]) => `<button class="pill ${S.insightRange === k ? 'on' : ''}" onclick="App.setInsightRange('${k}')">${l}</button>`).join('')}</div>
     <div id="insights"><div class="card"><div class="empty">Crunching…</div></div></div>`;
 }
 function insightsHTML(txns, hist, a, b) {
@@ -580,7 +581,7 @@ function insightsHTML(txns, hist, a, b) {
   const wants = txns.filter((t) => t.kind === 'want').reduce((x, t) => x + t.amount, 0);
   const needs = total - wants;
   const byCat = {};
-  txns.forEach((t) => { const k = t.category_id || 0; byCat[k] = byCat[k] || { total: 0, n: 0 }; byCat[k].total += t.amount; byCat[k].n++; });
+  txns.forEach((t) => { const k = t.category_id || 0; byCat[k] = byCat[k] || { total: 0, n: 0 }; byCat[k].total += t.amount; if (t.amount > 0) byCat[k].n++; });
   const cats = Object.entries(byCat).map(([id, v]) => ({ c: catById(Number(id)) || { name: 'Uncategorized', color: '#94a3b8', kind: 'want' }, ...v })).sort((x, y) => y.total - x.total);
   const topCat = cats[0]?.total || 1;
 
@@ -593,7 +594,7 @@ function insightsHTML(txns, hist, a, b) {
     const s0 = iso(d); const e = new Date(d); e.setDate(e.getDate() + step - 1); const e0 = iso(e);
     const inB = txns.filter((t) => t.date >= s0 && t.date <= e0);
     buckets.push({ label: step === 1 ? String(d.getDate()) : `${MON[d.getMonth()]} ${d.getDate()}`, title: step === 1 ? fdate(s0) : `Week of ${fdate(s0)}`,
-      values: [inB.filter((t) => t.kind === 'need').reduce((x, t) => x + t.amount, 0), inB.filter((t) => t.kind === 'want').reduce((x, t) => x + t.amount, 0)] });
+      values: [Math.max(0, inB.filter((t) => t.kind === 'need').reduce((x, t) => x + t.amount, 0)), Math.max(0, inB.filter((t) => t.kind === 'want').reduce((x, t) => x + t.amount, 0))] });
   }
   const showEvery = Math.ceil(buckets.length / 10);
   buckets.forEach((bk, i) => { if (i % showEvery) bk.label = ''; });
@@ -621,7 +622,7 @@ function insightsHTML(txns, hist, a, b) {
     <div class="stack">
       <div class="card">
         <div class="stat-row">
-          <div class="stat"><div class="k">Spent</div><div class="v money">${fmt(total)}</div><div class="s">${plural(txns.length, 'purchase')}</div></div>
+          <div class="stat"><div class="k">Spent</div><div class="v money">${fmt(total)}</div><div class="s">${plural(txns.filter((t) => t.amount > 0).length, 'purchase')}${txns.some((t) => t.amount < 0) ? ` · net of ${fmt(-txns.filter((t) => t.amount < 0).reduce((x, t) => x + t.amount, 0))} back` : ''}</div></div>
           <div class="stat"><div class="k">Needs</div><div class="v money" style="color:#93c5fd">${fmt(needs)}</div></div>
           <div class="stat"><div class="k">Wants</div><div class="v money" style="color:#fdba74">${fmt(wants)}</div></div>
         </div>
@@ -902,18 +903,23 @@ let Q = {};
 function quickAdd(t) {
   const editing = !!t;
   const cats = S.state.categories.filter((c) => !c.archived);
-  Q = t ? { ...t } : { amount: '', category_id: null, kind: '', note: '', date: today(), method: 'spending' };
+  Q = t ? { ...t, back: t.amount < 0, amount: Math.abs(t.amount) } : { amount: '', category_id: null, kind: '', note: '', date: today(), method: 'spending', back: false };
   const cards = S.state.cards.filter((c) => c.active);
-  openSheet(editing ? 'Edit purchase' : 'Log spending', `
+  openSheet(editing ? (Q.back ? 'Edit money back' : 'Edit purchase') : 'Log spending', `
+    <div class="seg full" id="qMode" style="margin-bottom:6px">
+      <button data-k="spent" class="${Q.back ? '' : 'on'}" onclick="App.qMode(false)">I spent</button>
+      <button data-k="back" class="${Q.back ? 'on' : ''}" onclick="App.qMode(true)">Money back</button></div>
     <div class="amount-entry"><div class="amt-wrap"><span>$</span><input id="qAmt" inputmode="decimal" placeholder="0.00" value="${Q.amount ? Q.amount : ''}" autofocus></div>
       <div class="hint" id="qHint">${editing ? '' : `${fmt(S.period.free_left)} free this check`}</div></div>
+    <div class="sub" id="qBackNote" style="margin:-6px 0 12px;${Q.back ? '' : 'display:none'}">For refunds or someone paying you back. Pick the category it was spent on (e.g. Eating out) and it comes off that spending and goes back into your free money.</div>
     <div class="cat-grid">${cats.map((c) => `<button class="cat-chip ${Q.category_id === c.id ? 'on' : ''}" style="--c:${c.color}" data-cat="${c.id}" onclick="App.qCat(${c.id})"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('')}</div>
+    <div class="faint" style="font-size:12px;margin:-6px 0 12px">Tap a category again to leave it uncategorized.</div>
     <div class="field"><span>Need or want?</span><div class="seg full" id="qKind">
       <button data-k="need" class="${Q.kind === 'need' ? 'on' : ''}" onclick="App.qKind('need')">Need</button>
       <button data-k="want" class="${Q.kind === 'want' ? 'on' : ''}" onclick="App.qKind('want')">Want</button></div></div>
-    <label class="field"><span>What was it?</span><input class="input" id="qNote" placeholder="Lunch at …" value="${esc(Q.note)}"></label>
+    <label class="field"><span>What was it?</span><input class="input" id="qNote" placeholder="${Q.back ? 'Sam paid me back for lunch' : 'Lunch at …'}" value="${esc(Q.note)}"></label>
     <div class="field-row">
-      <label class="field"><span>Paid with</span><select class="input" id="qMethod">
+      <label class="field"><span id="qMethodLabel">${Q.back ? 'Went into' : 'Paid with'}</span><select class="input" id="qMethod">
         <option value="spending">${esc(acctSpend())}</option>
         <option value="bank" ${Q.method === 'bank' ? 'selected' : ''}>${esc(acctBills())}</option>
         ${cards.map((c) => `<option value="card:${c.id}" ${Q.method === 'card:' + c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
@@ -925,7 +931,19 @@ function quickAdd(t) {
   qa.addEventListener('input', size); size();
   qa.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveTxn(); });
 }
+function qMode(back) {
+  Q.back = back;
+  document.querySelectorAll('#qMode button').forEach((b) => b.classList.toggle('on', (b.dataset.k === 'back') === back));
+  $('#qBackNote').style.display = back ? '' : 'none';
+  $('#qMethodLabel').textContent = back ? 'Went into' : 'Paid with';
+  $('#qNote').placeholder = back ? 'Sam paid me back for lunch' : 'Lunch at …';
+}
 function qCat(id) {
+  if (Q.category_id === id) {   // tap again to clear (uncategorized)
+    Q.category_id = null;
+    document.querySelectorAll('.cat-chip').forEach((b) => b.classList.remove('on'));
+    return;
+  }
   Q.category_id = id;
   document.querySelectorAll('.cat-chip').forEach((b) => b.classList.toggle('on', Number(b.dataset.cat) === id));
   const c = catById(id); if (c) qKind(c.kind);
@@ -934,11 +952,11 @@ function qKind(k) { Q.kind = k; document.querySelectorAll('#qKind button').forEa
 async function saveTxn() {
   const amount = num(val('qAmt'));
   if (amount <= 0) { toast('Enter an amount'); $('#qAmt').focus(); return; }
-  const body = { amount, category_id: Q.category_id, kind: Q.kind || (catById(Q.category_id)?.kind ?? 'want'), note: val('qNote').trim(), date: val('qDate') || today(), method: val('qMethod') };
+  const body = { amount: Q.back ? -amount : amount, category_id: Q.category_id, kind: Q.kind || (catById(Q.category_id)?.kind ?? 'want'), note: val('qNote').trim(), date: val('qDate') || today(), method: val('qMethod') };
   await guard(() => (Q.id ? api('PUT', `/api/transactions/${Q.id}`, body) : api('POST', '/api/transactions', body)));
   const wasNew = !Q.id;
   closeSheet(); await refresh();
-  toast(wasNew ? `Logged ${fmt(amount)} · ${fmt(S.period.free_left)} left this check` : 'Saved');
+  toast(wasNew ? `${Q.back ? `Added ${fmt(amount)} back` : `Logged ${fmt(amount)}`} · ${fmt(S.period.free_left)} left this check` : 'Saved');
 }
 async function editTxn(id) {
   let t = (S._txns || []).concat(S._recent || []).find((x) => x.id === id);
@@ -1266,7 +1284,7 @@ async function importFile(f) {
 // ------------------------------------------------------------------ boot
 window.App = {
   go, closeSheet, togglePaid, editItem, saveItem, deleteItem, oneOffSheet, saveOneOff, refreshPeriod, incomeSheet, saveIncome, shiftPeriod,
-  quickAdd, qCat, qKind, saveTxn, editTxn, deleteTxn,
+  quickAdd, qCat, qKind, qMode, saveTxn, editTxn, deleteTxn,
   billSheet, saveBill, segPick, delThing, cardSheet, saveCard, cardEvent, previewExtra, setStrategy, savePlan,
   goalSheet, saveGoal, goalMoney, saveGoalMoney, catSheet, saveCat,
   savePaySettings, clearRaise, billHint, cardHint, goalHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,

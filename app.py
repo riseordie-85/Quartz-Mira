@@ -1148,8 +1148,8 @@ def api_txns():
 @auth_required
 def api_txn_create():
     t = _txn_in(request.get_json(force=True) or {})
-    if t.get("amount", 0) <= 0:
-        return jsonify(error="Amount must be more than zero"), 400
+    if not t.get("amount"):   # negative = money back (a refund, or a friend paying you back)
+        return jsonify(error="Enter an amount"), 400
     cur = db().execute(
         "INSERT INTO transactions(date, amount, category_id, note, kind, method, created) VALUES (?,?,?,?,?,?,?)",
         (t["date"], t["amount"], t.get("category_id"), t["note"], t["kind"], t["method"], datetime.now().isoformat()),
