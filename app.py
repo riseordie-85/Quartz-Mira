@@ -566,11 +566,8 @@ def sync_future_periods(ref_id, kind="bill"):
                 (p["id"], kind, ref_id, name, money(amount), due, pay_with, 0))
 
 
-def build_items(pid, start, end, chk, s, only_missing=False):
-    existing = set()
-    if only_missing:
-        existing = {(r["kind"], r["ref_id"]) for r in rows(
-            "SELECT kind, ref_id FROM period_items WHERE period_id = ?", (pid,))}
+def plan_items(start, end, chk, s):
+    """What a pay period would contain right now: [(kind, ref_id, name, amount, due_date, pay_with)]."""
     new = []
     for b in rows("SELECT * FROM bill_templates WHERE active = 1 ORDER BY sort, id"):
         if not bill_applies(b, start, end, chk):
@@ -588,6 +585,15 @@ def build_items(pid, start, end, chk, s, only_missing=False):
         it = goal_item(gl, start, end)
         if it:
             new.append(("goal", gl["id"], *it))
+    return new
+
+
+def build_items(pid, start, end, chk, s, only_missing=False):
+    existing = set()
+    if only_missing:
+        existing = {(r["kind"], r["ref_id"]) for r in rows(
+            "SELECT kind, ref_id FROM period_items WHERE period_id = ?", (pid,))}
+    new = plan_items(start, end, chk, s)
     for i, (kind, ref, name, amt, due, pw) in enumerate(new):
         if only_missing and (kind, ref) in existing:
             continue
@@ -1172,6 +1178,71 @@ def api_goal_event(gid):
     goal_event(gid, amt, data.get("note", ""), parse_date(data.get("date")).isoformat())
     db().commit()
     return jsonify(row("SELECT * FROM goals WHERE id = ?", (gid,)))
+
+
+# at a glance --------------------------------------------------------------------
+
+GROUP = {"bill": "bills", "oneoff": "bills", "card_min": "cards", "card_extra": "cards", "goal": "savings"}
+
+
+def _month(v):
+    y, m = (int(x) for x in v.split("-")[:2])
+    return y, m
+
+
+@app.get("/api/glance")
+@auth_required
+def api_glance():
+    """Month-by-month totals. A month holds the paychecks paid in it, plus the spending during those checks.
+
+    Pay periods already set up use their real items (with edits and one-offs); later ones are projected
+    from the current bills, cards and goals. Past checks that were never tracked are skipped.
+    """
+    remove_orphans()
+    s = get_settings()
+    today = date.today()
+    fy, fm = _month(request.args.get("from", today.strftime("%Y-%m")))
+    ty, tm = _month(request.args.get("to", today.strftime("%Y-%m")))
+    months = []
+    y, m = fy, fm
+    while (y, m) <= (ty, tm) and len(months) < 36:
+        first = date(y, m, 1)
+        last = date(y, m, calendar.monthrange(y, m)[1])
+        start, end, chk, nxt = period_bounds(first, s)
+        if start < first:
+            start, end, chk, nxt = period_bounds(nxt, s)
+        checks = []
+        while start <= last:
+            p = row("SELECT * FROM periods WHERE start_date = ?", (start.isoformat(),))
+            projected = p is None
+            if p is None and end < today:
+                checks.append({"start": start.isoformat(), "end": end.isoformat(), "check_no": chk, "tracked": False})
+            else:
+                if p:
+                    items = rows("SELECT kind, amount FROM period_items WHERE period_id = ?", (p["id"],))
+                    income = money(p["income_actual"] if p["income_actual"] is not None else p["income_expected"])
+                else:
+                    items = [{"kind": k, "amount": a} for k, _r, _n, a, _d, _w in plan_items(start, end, chk, s)]
+                    income = pay_for_period(s, end)
+                tot = {"bills": 0.0, "cards": 0.0, "savings": 0.0}
+                for it in items:
+                    tot[GROUP.get(it["kind"], "bills")] += it["amount"]
+                spent = spending_between(start.isoformat(), end.isoformat())[0]
+                checks.append({"start": start.isoformat(), "end": end.isoformat(), "check_no": chk, "tracked": True,
+                               "projected": projected or start > today, "income": income,
+                               **{k: money(v) for k, v in tot.items()}, "spending": spent})
+            start, end, chk, nxt = period_bounds(nxt, s)
+        tracked = [c for c in checks if c["tracked"]]
+        agg = {k: money(sum(c[k] for c in tracked)) for k in ("income", "bills", "cards", "savings", "spending")}
+        agg["free"] = money(agg["income"] - agg["bills"] - agg["cards"] - agg["savings"] - agg["spending"])
+        months.append({"month": f"{y:04d}-{m:02d}", "checks": checks, **agg,
+                       "tracked": bool(tracked),
+                       "status": "past" if last < today else "future" if first > today else "current",
+                       "projected": any(c.get("projected") for c in tracked)})
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    live = [mo for mo in months if mo["tracked"]]
+    totals = {k: money(sum(mo[k] for mo in live)) for k in ("income", "bills", "cards", "savings", "spending", "free")}
+    return jsonify(months=months, totals=totals, tracked_months=len(live))
 
 
 # payoff -------------------------------------------------------------------------

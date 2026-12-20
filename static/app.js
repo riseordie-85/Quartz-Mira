@@ -69,6 +69,7 @@ const P = {
   goals: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>',
   gear: '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  glance: '<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>',
   tick: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   left: '<path d="m15 18-6-6 6-6"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
@@ -118,6 +119,7 @@ async function refresh() { await loadAll(); render(); }
 // ------------------------------------------------------------------ nav
 const VIEWS = [
   ['home', 'Home', 'home'],
+  ['glance', 'Glance', 'glance'],
   ['check', 'Paycheck', 'check'],
   ['spend', 'Spending', 'spend'],
   ['debt', 'Cards', 'debt'],
@@ -141,6 +143,7 @@ function render() {
   const titles = {
     home: fdate(today(), { dow: true }),
     check: 'Plan each paycheck',
+    glance: 'Month by month',
     spend: 'Where the money goes',
     debt: 'Pay off the cards',
     goals: 'Save for what matters',
@@ -148,7 +151,7 @@ function render() {
   };
   $('#topTitle').textContent = titles[S.view] || '';
   const v = $('#view');
-  v.innerHTML = ({ home: viewHome, check: viewCheck, spend: viewSpend, debt: viewDebt, goals: viewGoals, settings: viewSettings }[S.view] || viewHome)();
+  v.innerHTML = ({ home: viewHome, glance: viewGlance, check: viewCheck, spend: viewSpend, debt: viewDebt, goals: viewGoals, settings: viewSettings }[S.view] || viewHome)();
   afterRender();
 }
 let afterHooks = [];
@@ -350,6 +353,92 @@ function setupCard() {
   return `<div class="card" style="margin-bottom:14px;border-color:rgba(139,124,246,.35)">
     <h3>Getting set up · ${done}/${steps.length} <button class="link" onclick="App.finishSetup()">Hide</button></h3>
     ${steps.map(([t, ok, act], i) => `<div class="setup-step ${ok ? 'done' : ''}"><div class="n">${ok ? ic('tick') : i + 1}</div><div style="flex:1">${t}</div>${ok ? '' : `<button class="btn sm" onclick="${act}">Start</button>`}</div>`).join('')}
+  </div>`;
+}
+
+// ------------------------------------------------------------------ GLANCE
+const G_PARTS = [
+  ['bills', 'Bills', '#60a5fa'],
+  ['cards', 'Card payments', '#f472b6'],
+  ['savings', 'Savings', '#5eead4'],
+  ['spending', 'Spending', '#fb923c'],
+  ['free', 'Free money', '#8b7cf6'],
+];
+function ym(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
+function addMonths(v, n) { const [y, m] = v.split('-').map(Number); return ym(new Date(y, m - 1 + n, 1)); }
+function monthName(v, long) { const [y, m] = v.split('-').map(Number); return `${(long ? MONTHS_LONG : MON)[m - 1]} ${y}`; }
+function glanceRange() {
+  let r = null;
+  try { r = JSON.parse(localStorage.getItem('mira.glance') || 'null'); } catch (_) {}
+  const now = ym(new Date());
+  return r && r.from && r.to ? r : { from: now, to: addMonths(now, 5) };
+}
+function setGlance(from, to) {
+  if (from > to) [from, to] = [to, from];
+  try { localStorage.setItem('mira.glance', JSON.stringify({ from, to })); } catch (_) {}
+  render();
+}
+function splitBar(o, h = 12) {
+  const total = Math.max(1, o.income, o.bills + o.cards + o.savings + o.spending + Math.max(0, o.free));
+  return `<div class="split" style="height:${h}px">${G_PARTS.map(([k, , c]) => {
+    const v = Math.max(0, o[k]); return v > 0 ? `<span style="width:${(v / total) * 100}%;background:${c}" title="${esc(k)}: ${fmt(v)}"></span>` : '';
+  }).join('')}</div>`;
+}
+function viewGlance() {
+  const r = glanceRange(); const now = ym(new Date());
+  const presets = [['This month', now, now], ['Next 3 months', now, addMonths(now, 2)], ['Next 6 months', now, addMonths(now, 5)], ['This year', `${now.slice(0, 4)}-01`, `${now.slice(0, 4)}-12`], ['Next 12 months', now, addMonths(now, 11)]];
+  after(async () => {
+    const d = await GET(`/api/glance?from=${r.from}&to=${r.to}`);
+    const el = $('#glance'); if (el) el.innerHTML = glanceHTML(d);
+  });
+  return `<div class="card" style="margin-bottom:14px">
+      <div class="field-row" style="margin-bottom:4px">
+        <label class="field" style="margin-bottom:8px"><span>From</span><input class="input" type="month" id="gFrom" value="${r.from}" onchange="App.setGlance(this.value || '${r.from}', document.getElementById('gTo').value || '${r.to}')"></label>
+        <label class="field" style="margin-bottom:8px"><span>To</span><input class="input" type="month" id="gTo" value="${r.to}" onchange="App.setGlance(document.getElementById('gFrom').value || '${r.from}', this.value || '${r.to}')"></label>
+      </div>
+      <div class="pills">${presets.map(([l, a, b]) => `<button class="pill ${r.from === a && r.to === b ? 'on' : ''}" onclick="App.setGlance('${a}', '${b}')">${l}</button>`).join('')}</div>
+    </div>
+    <div id="glance"><div class="card"><div class="empty">Adding it up…</div></div></div>`;
+}
+function glanceHTML(d) {
+  const t = d.totals; const live = d.months.filter((m) => m.tracked);
+  if (!live.length) return `<div class="card"><div class="empty">No paychecks tracked in these months yet. Pick a range that includes this month or later.</div></div>`;
+  const n = live.length;
+  const tiles = [['income', 'Paychecks', 'var(--good)'], ...G_PARTS.slice(0, 4).map(([k, l, c]) => [k, l, c])];
+  const anyProjected = live.some((m) => m.projected);
+  return `<div class="grid grid-2">
+    <div class="stack">
+      <div class="card hero">
+        <div class="label">Free money · ${n === 1 ? monthName(live[0].month, true) : `${monthName(live[0].month)} – ${monthName(live[n - 1].month)}`}</div>
+        <div class="big money ${t.free < 0 ? 'bad' : ''}">${moneyHTML(t.free)}</div>
+        <div class="meta">${n > 1 ? `about <b>${fmt(t.free / n)}</b> a month · ` : ''}${t.income > 0 ? `<b>${Math.round((t.free / t.income) * 100)}%</b> of your pay` : ''}</div>
+        <div style="margin:16px 0 12px">${splitBar(t, 14)}</div>
+        <div class="stat-row">${tiles.map(([k, l, c]) => `<div class="stat"><div class="k" style="display:flex;align-items:center;gap:6px"><i class="dot" style="background:${c};width:8px;height:8px"></i>${l}</div><div class="v money" style="font-size:18px">${fmt0(t[k])}</div>${n > 1 ? `<div class="s">${fmt0(t[k] / n)}/mo</div>` : ''}</div>`).join('')}</div>
+      </div>
+      ${n > 1 ? `<div class="card"><h3>Where each month's pay goes</h3>
+        ${barChart(live.map((m) => ({ label: MON[Number(m.month.slice(5)) - 1], title: monthName(m.month, true), values: G_PARTS.map(([k]) => Math.max(0, m[k])) })), { colors: G_PARTS.map((x) => x[2]), h: 190 })}
+        <div class="legend">${G_PARTS.map(([, l, c]) => `<span><i class="dot" style="background:${c}"></i>${l}</span>`).join('')}</div></div>` : ''}
+      ${anyProjected ? `<div class="faint" style="font-size:12.5px">Future checks are projected from your current bills, cards and goals. Spending only counts what you've logged, so for future months free money is what you'll have available to spend.</div>` : ''}
+    </div>
+    <div class="stack">${d.months.map(monthCard).join('')}</div>
+  </div>`;
+}
+function monthCard(m) {
+  if (!m.tracked) return `<div class="card tight" style="opacity:.55"><div style="display:flex;justify-content:space-between"><b>${monthName(m.month, true)}</b><span class="sub">Not tracked</span></div></div>`;
+  const badge = m.status === 'current' ? '<span class="badge accent">This month</span>' : m.status === 'future' ? '<span class="badge">Projected</span>' : '<span class="badge">Done</span>';
+  return `<div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px"><b style="font-size:16px">${monthName(m.month, true)}</b>${badge}</div>
+      <div class="money good" style="font-weight:700">${fmt(m.income)}</div>
+    </div>
+    ${splitBar(m, 10)}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 18px;margin-top:12px">
+      ${G_PARTS.map(([k, l, c]) => `<div class="kv" style="border:0;padding:4px 0"><span style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px"><i class="dot" style="background:${c};width:8px;height:8px"></i>${l}</span><b class="money ${k === 'free' && m.free < 0 ? 'bad' : ''}" style="${k === 'free' ? 'color:var(--accent-2)' : ''}">${fmt0(m[k])}</b></div>`).join('')}
+    </div>
+    <div class="sub" style="margin-top:8px;border-top:1px dashed var(--line-soft);padding-top:8px">${m.checks.filter((c) => c.tracked).map((c) => {
+      const free = c.income - c.bills - c.cards - c.savings - c.spending;
+      return `<div style="display:flex;justify-content:space-between;padding:2px 0"><span>${esc(checkLabel(c.check_no))} · paid ${fdate(c.start)}</span><span class="money">${fmt0(c.income)} → <b style="color:var(--text)">${fmt0(free)}</b> free</span></div>`;
+    }).join('')}</div>
   </div>`;
 }
 
@@ -1153,6 +1242,7 @@ window.App = {
   billSheet, saveBill, segPick, delThing, cardSheet, saveCard, cardEvent, previewExtra, setStrategy, savePlan,
   goalSheet, saveGoal, goalMoney, saveGoalMoney, catSheet, saveCat,
   savePaySettings, clearRaise, billHint, cardHint, goalHint, saveAccounts, swapAccounts, setDepositMode, useRecommended, finishSetup, importFile,
+  setGlance,
   setSpendTab: (t) => { S.spendTab = t; render(); },
   setSpendRange: (r) => { S.spendRange = r; render(); },
   setCat: (c) => { S.catFilter = c; render(); },
@@ -1166,11 +1256,11 @@ $('#settingsBtn').onclick = () => go('settings');
 $('#backdrop').onclick = closeSheet;
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 window.addEventListener('resize', () => renderNav());
-window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== S.view && ['home', 'check', 'spend', 'debt', 'goals', 'settings'].includes(v)) go(v); });
+window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== S.view && ['home', 'glance', 'check', 'spend', 'debt', 'goals', 'settings'].includes(v)) go(v); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.state) refresh(); });
 
 const start = (location.hash || '#home').slice(1);
-if (['home', 'check', 'spend', 'debt', 'goals', 'settings'].includes(start)) S.view = start;
+if (['home', 'glance', 'check', 'spend', 'debt', 'goals', 'settings'].includes(start)) S.view = start;
 if (new URLSearchParams(location.search).has('log')) setTimeout(() => quickAdd(), 300);
 refresh().catch((e) => { $('#view').innerHTML = `<div class="card"><div class="empty">Couldn't reach the server. ${esc(e.message)}</div></div>`; });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
